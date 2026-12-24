@@ -1,0 +1,337 @@
+const bcrypt = require('bcryptjs');
+const { runWithOptionalTransaction } = require('../config/db');
+const User = require('../models/User');
+const CandidateProfile = require('../models/CandidateProfile');
+const InterviewerProfile = require('../models/InterviewerProfile');
+const AvailabilitySlot = require('../models/AvailabilitySlot');
+const Interview = require('../models/Interview');
+const Room = require('../models/Room');
+const RoundLog = require('../models/RoundLog');
+const {
+  ROLES,
+  USER_STATUS,
+  ROUNDS,
+  CANDIDATE_STATUS,
+  INTERVIEW_STATUS,
+  ROOM_STATUS,
+  SLOT_STATUS,
+} = require('../constants/domain');
+const { ConflictError, NotFoundError, ValidationError } = require('../utils/errors');
+const { normalizeSkillList } = require('../utils/skills');
+const { refreshDuplicateFlags, recomputeQueuePositions } = require('./candidateService');
+const { sanitizeUser } = require('./authService');
+
+async function countActiveAdmins(excludeUserId = null) {
+  const query = {
+    role: ROLES.ADMIN,
+    status: USER_STATUS.ACTIVE,
+  };
+  if (excludeUserId) {
+    query._id = { $ne: excludeUserId };
+  }
+  return User.countDocuments(query);
+}
+
+async function listUsers() {
+  const [users, candidates, interviewers] = await Promise.all([
+    User.find().sort({ role: 1, createdAt: -1 }).lean(),
+    CandidateProfile.find()
+      .select('userId isDuplicateFlag duplicateReasons currentRound status')
+      .lean(),
+    InterviewerProfile.find()
+      .select('userId floor cabin isCurrentlyFree emergencyMode')
+      .lean(),
+  ]);
+
+  const candidateByUserId = new Map(candidates.map((c) => [c.userId.toString(), c]));
+  const interviewerByUserId = new Map(interviewers.map((i) => [i.userId.toString(), i]));
+
+  return users.map((user) => {
+    const id = user._id.toString();
+    const candidate = candidateByUserId.get(id) || null;
+    const interviewer = interviewerByUserId.get(id) || null;
+    return {
+      ...sanitizeUser(user),
+      createdAt: user.createdAt,
+      isDuplicateFlag: Boolean(candidate?.isDuplicateFlag),
+      duplicateReasons: candidate?.duplicateReasons || [],
+      candidateSummary: candidate
+        ? { currentRound: candidate.currentRound, status: candidate.status }
+        : null,
+      interviewerSummary: interviewer
+        ? {
+            floor: interviewer.floor,
+            cabin: interviewer.cabin,
+            isCurrentlyFree: interviewer.isCurrentlyFree,
+            emergencyMode: interviewer.emergencyMode,
+          }
+        : null,
+    };
+  });
+}
+
+async function createUserByAdmin(payload, actor) {
+  const email = payload.email.toLowerCase();
+  const existing = await User.findOne({ email }).lean();
+  if (existing) {
+    throw new ConflictError('An account with this email already exists');
+  }
+
+  const passwordHash = await bcrypt.hash(payload.password, 10);
+  const user = await User.create({
+    name: payload.name,
+    email,
+    passwordHash,
+    role: payload.role,
+    phone: payload.phone || '',
+    status: payload.status || USER_STATUS.ACTIVE,
+    mustChangePassword: true,
+    isActive: (payload.status || USER_STATUS.ACTIVE) === USER_STATUS.ACTIVE,
+  });
+
+  if (payload.role === ROLES.CANDIDATE) {
+    await CandidateProfile.create({
+      userId: user._id,
+      fullName: payload.name,
+      email,
+      phone: payload.phone || '',
+      primaryTechStack: normalizeSkillList(payload.primaryTechStack),
+      secondaryTechStack: normalizeSkillList(payload.secondaryTechStack),
+      currentRound: ROUNDS.TECH_1,
+      status: CANDIDATE_STATUS.WAITING,
+      queueEnteredAt: new Date(),
+    });
+    await refreshDuplicateFlags();
+    await recomputeQueuePositions();
+  } else if (payload.role === ROLES.INTERVIEWER) {
+    await InterviewerProfile.create({
+      userId: user._id,
+      fullName: payload.name,
+      email,
+      floor: payload.floor || 2,
+      cabin: payload.cabin || '201',
+      preferredStacks: normalizeSkillList(payload.preferredStacks),
+      eligibleRounds: payload.eligibleRounds || [ROUNDS.TECH_1],
+      isCurrentlyFree: true,
+      emergencyMode: false,
+    });
+  }
+
+  await RoundLog.create({
+    candidateId: user._id,
+    round: ROUNDS.GENERAL_HR,
+    eventType: 'ADMIN_USER_CREATED',
+    summary: `Admin created user ${user.email} with role ${user.role}.`,
+    actorName: actor.name,
+    actorRole: actor.role,
+  }).catch(() => {});
+
+  return sanitizeUser(user);
+}
+
+async function updateUserByAdmin(targetUserId, payload, actor) {
+  const user = await User.findById(targetUserId);
+  if (!user) {
+    throw new NotFoundError('User not found');
+  }
+
+  const isSelf = user._id.toString() === actor._id.toString();
+  const nextRole = payload.role ?? user.role;
+  const nextStatus = payload.status ?? user.status ?? USER_STATUS.ACTIVE;
+
+  if (isSelf && nextStatus === USER_STATUS.DISABLED) {
+    throw new ValidationError('Administrators cannot disable their own account.');
+  }
+  if (isSelf && nextRole !== ROLES.ADMIN) {
+    throw new ValidationError('Administrators cannot remove their own ADMIN role.');
+  }
+
+  const wasActiveAdmin =
+    user.role === ROLES.ADMIN && (user.status || USER_STATUS.ACTIVE) === USER_STATUS.ACTIVE;
+  const willRemainActiveAdmin =
+    nextRole === ROLES.ADMIN && nextStatus === USER_STATUS.ACTIVE;
+
+  if (wasActiveAdmin && !willRemainActiveAdmin) {
+    const remainingAdmins = await countActiveAdmins(user._id);
+    if (remainingAdmins === 0) {
+      throw new ConflictError('Cannot demote or disable the last active ADMIN account.');
+    }
+  }
+
+  if (payload.name !== undefined) user.name = payload.name;
+  if (payload.phone !== undefined) user.phone = payload.phone;
+  user.role = nextRole;
+  user.status = nextStatus;
+  user.isActive = nextStatus === USER_STATUS.ACTIVE;
+  await user.save();
+
+  // Ensure a matching profile exists if promoted to CANDIDATE or INTERVIEWER.
+  if (nextRole === ROLES.CANDIDATE) {
+    const existingCandidate = await CandidateProfile.findOne({ userId: user._id });
+    if (!existingCandidate) {
+      await CandidateProfile.create({
+        userId: user._id,
+        fullName: user.name,
+        email: user.email,
+        phone: user.phone || '',
+        currentRound: ROUNDS.TECH_1,
+        status: CANDIDATE_STATUS.WAITING,
+      });
+      await refreshDuplicateFlags();
+      await recomputeQueuePositions();
+    }
+  } else if (nextRole === ROLES.INTERVIEWER) {
+    const existingInterviewer = await InterviewerProfile.findOne({ userId: user._id });
+    if (!existingInterviewer) {
+      await InterviewerProfile.create({
+        userId: user._id,
+        fullName: user.name,
+        email: user.email,
+        floor: 2,
+        cabin: '201',
+        preferredStacks: ['React', 'Node.js'],
+        eligibleRounds: [ROUNDS.TECH_1],
+        isCurrentlyFree: true,
+      });
+    }
+  }
+
+  return sanitizeUser(user);
+}
+
+async function deleteUserByAdmin(targetUserId, actor) {
+  const result = await runWithOptionalTransaction(async (session) => {
+    const opts = session ? { session } : undefined;
+    const user = await User.findById(targetUserId).session(session || null);
+    if (!user) {
+      throw new NotFoundError('User not found');
+    }
+
+    if (user._id.toString() === actor._id.toString()) {
+      throw new ValidationError('Administrators cannot delete their own account.');
+    }
+
+    if (user.role === ROLES.ADMIN) {
+      const remainingAdmins = await countActiveAdmins(user._id);
+      if (remainingAdmins === 0) {
+        throw new ConflictError('Cannot delete the last active ADMIN account.');
+      }
+    }
+
+    const candidateProfile = await CandidateProfile.findOne({ userId: user._id }).session(session || null);
+    const interviewerProfile = await InterviewerProfile.findOne({ userId: user._id }).session(session || null);
+
+    // Release any active locks so deleting a user never leaves orphaned rooms or slots.
+    if (candidateProfile) {
+      const activeInterviews = await Interview.find({
+        candidateId: candidateProfile._id,
+        status: { $in: [INTERVIEW_STATUS.SCHEDULED, INTERVIEW_STATUS.IN_PROGRESS] },
+      }).session(session || null);
+
+      for (const interview of activeInterviews) {
+        interview.status = INTERVIEW_STATUS.CANCELLED_EMERGENCY;
+        interview.endedAt = new Date();
+        interview.cancellationReason = 'Candidate account deleted by administrator';
+        await interview.save(opts);
+
+        await Promise.all([
+          Room.findOneAndUpdate(
+            { _id: interview.roomId, status: ROOM_STATUS.OCCUPIED },
+            { $set: { status: ROOM_STATUS.AVAILABLE, currentInterviewId: null } },
+            opts
+          ),
+          InterviewerProfile.findByIdAndUpdate(
+            interview.interviewerId,
+            { $set: { isCurrentlyFree: true, activeInterviewId: null } },
+            opts
+          ),
+          AvailabilitySlot.findOneAndUpdate(
+            { _id: interview.slotId, status: SLOT_STATUS.BOOKED },
+            { $set: { status: SLOT_STATUS.LOCKED_AVAILABLE, assignedInterviewId: null } },
+            opts
+          ),
+        ]);
+      }
+    }
+
+    if (interviewerProfile) {
+      const activeInterviews = await Interview.find({
+        interviewerId: interviewerProfile._id,
+        status: { $in: [INTERVIEW_STATUS.SCHEDULED, INTERVIEW_STATUS.IN_PROGRESS] },
+      }).session(session || null);
+
+      for (const interview of activeInterviews) {
+        interview.status = INTERVIEW_STATUS.CANCELLED_EMERGENCY;
+        interview.endedAt = new Date();
+        interview.cancellationReason = 'Interviewer account deleted by administrator';
+        await interview.save(opts);
+
+        await Promise.all([
+          Room.findOneAndUpdate(
+            { _id: interview.roomId, status: ROOM_STATUS.OCCUPIED },
+            { $set: { status: ROOM_STATUS.AVAILABLE, currentInterviewId: null } },
+            opts
+          ),
+          CandidateProfile.findByIdAndUpdate(
+            interview.candidateId,
+            {
+              $set: {
+                status: CANDIDATE_STATUS.WAITING,
+                queueEnteredAt: new Date(),
+                assignedInterviewId: null,
+                assignedRoomId: null,
+                assignedFloor: null,
+                assignedCabin: '',
+              },
+            },
+            opts
+          ),
+        ]);
+      }
+
+      await AvailabilitySlot.deleteMany({ interviewerId: interviewerProfile._id }, opts);
+    }
+
+    await Promise.all([
+      CandidateProfile.deleteOne({ userId: user._id }, opts),
+      InterviewerProfile.deleteOne({ userId: user._id }, opts),
+      User.deleteOne({ _id: user._id }, opts),
+    ]);
+
+    await RoundLog.create(
+      [
+        {
+          candidateId: actor._id,
+          round: ROUNDS.GENERAL_HR,
+          eventType: 'ADMIN_USER_DELETED',
+          summary: `Admin deleted user ${user.email} (${user.role}) and released any open locks.`,
+          actorName: actor.name,
+          actorRole: actor.role,
+        },
+      ],
+      session ? { session } : undefined
+    );
+
+    return { deletedUserId: targetUserId, email: user.email };
+  });
+
+  // Run derived flag & queue recalculations AFTER the transaction commits to avoid write-conflict locks.
+  await Promise.all([refreshDuplicateFlags(), recomputeQueuePositions()]);
+
+  return result;
+}
+
+async function listAuditLogs(limit = 50) {
+  return RoundLog.find()
+    .sort({ createdAt: -1 })
+    .limit(Math.min(Number(limit) || 50, 200))
+    .lean();
+}
+
+module.exports = {
+  listUsers,
+  createUserByAdmin,
+  updateUserByAdmin,
+  deleteUserByAdmin,
+  listAuditLogs,
+};

@@ -2,6 +2,7 @@ const express = require('express');
 const asyncHandler = require('../utils/asyncHandler');
 const validate = require('../middleware/validate');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const validateObjectId = require('../middleware/validateObjectId');
 const { ROLES } = require('../constants/domain');
 const { updateCandidateProfileSchema } = require('../validators/schemas');
 const {
@@ -48,6 +49,7 @@ router.get(
   '/:id/history',
   requireAuth,
   requireRole(ROLES.HR, ROLES.INTERVIEWER),
+  validateObjectId('id'),
   asyncHandler(async (req, res) => {
     const data = await getCandidateFeedbackHistory(req.params.id);
     res.json({ success: true, data });

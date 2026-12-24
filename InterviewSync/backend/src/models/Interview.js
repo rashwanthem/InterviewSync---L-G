@@ -1,5 +1,33 @@
 const mongoose = require('mongoose');
-const { ROUNDS, INTERVIEW_STATUS, VERDICTS } = require('../constants/domain');
+const {
+  ROUNDS,
+  INTERVIEW_STATUS,
+  ASSIGNMENT_MODES,
+  ASSIGNMENT_STATUS,
+  VERDICTS,
+} = require('../constants/domain');
+
+const panelMemberSchema = new mongoose.Schema(
+  {
+    interviewerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'InterviewerProfile',
+      required: true,
+    },
+    status: {
+      type: String,
+      enum: [
+        ASSIGNMENT_STATUS.PENDING_INTERVIEWER_ACCEPTANCE,
+        ASSIGNMENT_STATUS.ACCEPTED,
+        ASSIGNMENT_STATUS.REJECTED,
+      ],
+      default: ASSIGNMENT_STATUS.PENDING_INTERVIEWER_ACCEPTANCE,
+    },
+    rejectionReason: { type: String, default: '', trim: true },
+    respondedAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
 
 const feedbackSchema = new mongoose.Schema(
   {
@@ -52,6 +80,20 @@ const interviewSchema = new mongoose.Schema(
       default: INTERVIEW_STATUS.SCHEDULED,
       index: true,
     },
+    assignmentMode: {
+      type: String,
+      enum: Object.values(ASSIGNMENT_MODES),
+      default: ASSIGNMENT_MODES.SOLO,
+    },
+    assignmentStatus: {
+      type: String,
+      enum: Object.values(ASSIGNMENT_STATUS),
+      default: ASSIGNMENT_STATUS.PENDING_INTERVIEWER_ACCEPTANCE,
+      index: true,
+    },
+    panelMembers: { type: [panelMemberSchema], default: [] },
+    roomQueuePosition: { type: Number, default: null },
+    rejectionReason: { type: String, default: '', trim: true },
     floor: { type: Number, required: true },
     cabin: { type: String, required: true },
     matchScore: { type: Number, default: 0, min: 0, max: 100 },

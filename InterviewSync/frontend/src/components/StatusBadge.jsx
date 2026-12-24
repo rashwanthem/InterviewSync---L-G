@@ -25,6 +25,21 @@ const STATUS_STYLES = {
   TECH_1: 'bg-blue-50 text-blue-700 ring-blue-200',
   TECH_2: 'bg-violet-50 text-violet-700 ring-violet-200',
   GENERAL_HR: 'bg-teal-50 text-teal-700 ring-teal-200',
+  ACTIVE: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+  DISABLED: 'bg-rose-50 text-rose-700 ring-rose-200',
+  ADMIN: 'bg-slate-900 text-white ring-slate-900',
+  HR: 'bg-indigo-50 text-indigo-700 ring-indigo-200',
+  INTERVIEWER: 'bg-sky-50 text-sky-700 ring-sky-200',
+  CANDIDATE: 'bg-amber-50 text-amber-700 ring-amber-200',
+  PENDING_HR_RELEASE: 'bg-slate-100 text-slate-600 ring-slate-300',
+  RELEASED: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+  HIDDEN: 'bg-slate-100 text-slate-600 ring-slate-200',
+  TECH: 'bg-blue-50 text-blue-700 ring-blue-200',
+  PENDING_INTERVIEWER_ACCEPTANCE: 'bg-amber-50 text-[#D97706] ring-amber-200',
+  ACCEPTED: 'bg-emerald-50 text-[#059669] ring-emerald-200',
+  PANEL_CONFERENCE: 'bg-violet-50 text-violet-700 ring-violet-200',
+  CONFERENCE_ROOM: 'bg-violet-50 text-violet-700 ring-violet-200',
+  CABIN: 'bg-slate-100 text-slate-600 ring-slate-200',
 };
 
 export default function StatusBadge({ value, className = '' }) {

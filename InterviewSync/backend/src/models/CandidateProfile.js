@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { ROUNDS, CANDIDATE_STATUS } = require('../constants/domain');
+const { ROUNDS, CANDIDATE_STATUS, RESULT_VISIBILITY } = require('../constants/domain');
 
 const linksSchema = new mongoose.Schema(
   {
@@ -55,6 +55,14 @@ const candidateProfileSchema = new mongoose.Schema(
     delayGraceUntil: { type: Date, default: null },
     isDuplicateFlag: { type: Boolean, default: false, index: true },
     duplicateReasons: { type: [String], default: [] },
+    resultVisibility: {
+      type: String,
+      enum: Object.values(RESULT_VISIBILITY),
+      default: RESULT_VISIBILITY.HIDDEN,
+      index: true,
+    },
+    resultReleasedAt: { type: Date, default: null },
+    resultReleasedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     notes: { type: String, default: '', trim: true },
   },
   { timestamps: true }

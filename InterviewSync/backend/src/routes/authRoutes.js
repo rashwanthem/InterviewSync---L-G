@@ -2,8 +2,13 @@ const express = require('express');
 const asyncHandler = require('../utils/asyncHandler');
 const validate = require('../middleware/validate');
 const { requireAuth } = require('../middleware/auth');
-const { registerSchema, loginSchema } = require('../validators/schemas');
-const { registerUser, loginUser, getCurrentSession } = require('../services/authService');
+const { registerSchema, loginSchema, changePasswordSchema } = require('../validators/schemas');
+const {
+  registerUser,
+  loginUser,
+  getCurrentSession,
+  changePassword,
+} = require('../services/authService');
 
 const router = express.Router();
 
@@ -30,6 +35,16 @@ router.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     const result = await getCurrentSession(req.user._id);
+    res.json({ success: true, data: result });
+  })
+);
+
+router.post(
+  '/change-password',
+  requireAuth,
+  validate(changePasswordSchema),
+  asyncHandler(async (req, res) => {
+    const result = await changePassword(req.user._id, req.body);
     res.json({ success: true, data: result });
   })
 );

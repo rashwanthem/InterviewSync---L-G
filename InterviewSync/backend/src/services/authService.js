@@ -4,7 +4,7 @@ const env = require('../config/env');
 const User = require('../models/User');
 const CandidateProfile = require('../models/CandidateProfile');
 const InterviewerProfile = require('../models/InterviewerProfile');
-const { ROLES, ROUNDS, CANDIDATE_STATUS } = require('../constants/domain');
+const { ROLES, USER_STATUS, ROUNDS, CANDIDATE_STATUS } = require('../constants/domain');
 const { AuthError, ConflictError, NotFoundError } = require('../utils/errors');
 const { normalizeSkillList } = require('../utils/skills');
 const { refreshDuplicateFlags, recomputeQueuePositions } = require('./candidateService');
@@ -22,6 +22,8 @@ function sanitizeUser(user) {
     email: user.email,
     role: user.role,
     phone: user.phone || '',
+    status: user.status || (user.isActive === false ? USER_STATUS.DISABLED : USER_STATUS.ACTIVE),
+    mustChangePassword: Boolean(user.mustChangePassword),
   };
 }
 
@@ -35,6 +37,10 @@ async function getProfileForUser(user) {
   return null;
 }
 
+/**
+ * Public self-registration ALWAYS creates a CANDIDATE account.
+ * Any `role` field supplied by the client is strictly ignored to prevent privilege escalation.
+ */
 async function registerUser(payload) {
   const email = payload.email.toLowerCase();
   const existing = await User.findOne({ email }).lean();
@@ -47,37 +53,26 @@ async function registerUser(payload) {
     name: payload.name,
     email,
     passwordHash,
-    role: payload.role,
+    role: ROLES.CANDIDATE,
+    status: USER_STATUS.ACTIVE,
+    isActive: true,
     phone: payload.phone || '',
   });
 
-  if (payload.role === ROLES.CANDIDATE) {
-    await CandidateProfile.create({
-      userId: user._id,
-      fullName: payload.name,
-      email,
-      phone: payload.phone || '',
-      primaryTechStack: normalizeSkillList(payload.primaryTechStack),
-      secondaryTechStack: normalizeSkillList(payload.secondaryTechStack),
-      currentRound: ROUNDS.TECH_1,
-      status: CANDIDATE_STATUS.WAITING,
-      queueEnteredAt: new Date(),
-    });
-    await refreshDuplicateFlags();
-    await recomputeQueuePositions();
-  } else if (payload.role === ROLES.INTERVIEWER) {
-    await InterviewerProfile.create({
-      userId: user._id,
-      fullName: payload.name,
-      email,
-      floor: payload.floor || 2,
-      cabin: payload.cabin || '201',
-      preferredStacks: normalizeSkillList(payload.preferredStacks),
-      eligibleRounds: payload.eligibleRounds || [ROUNDS.TECH_1],
-      isCurrentlyFree: true,
-      emergencyMode: false,
-    });
-  }
+  await CandidateProfile.create({
+    userId: user._id,
+    fullName: payload.name,
+    email,
+    phone: payload.phone || '',
+    primaryTechStack: normalizeSkillList(payload.primaryTechStack),
+    secondaryTechStack: normalizeSkillList(payload.secondaryTechStack),
+    currentRound: ROUNDS.TECH_1,
+    status: CANDIDATE_STATUS.WAITING,
+    queueEnteredAt: new Date(),
+  });
+
+  await refreshDuplicateFlags();
+  await recomputeQueuePositions();
 
   const profile = await getProfileForUser(user);
   return {
@@ -91,8 +86,13 @@ async function loginUser({ email, password }) {
   const normalizedEmail = email.toLowerCase();
   const user = await User.findOne({ email: normalizedEmail }).select('+passwordHash');
 
-  if (!user || !user.isActive) {
+  if (!user) {
     throw new AuthError('Invalid email or password');
+  }
+
+  const isDisabled = user.status === USER_STATUS.DISABLED || user.isActive === false;
+  if (isDisabled) {
+    throw new AuthError('This account has been disabled. Contact an administrator.');
   }
 
   const passwordMatches = await bcrypt.compare(password, user.passwordHash);
@@ -120,8 +120,36 @@ async function getCurrentSession(userId) {
   };
 }
 
+async function changePassword(userId, { currentPassword, newPassword }) {
+  const user = await User.findById(userId).select('+passwordHash');
+  if (!user) {
+    throw new NotFoundError('User account not found');
+  }
+
+  const matchesCurrent = await bcrypt.compare(currentPassword, user.passwordHash);
+  if (!matchesCurrent) {
+    throw new AuthError('Current temporary password is incorrect.');
+  }
+
+  if (currentPassword === newPassword) {
+    throw new ConflictError('New password must be different from your current password.');
+  }
+
+  user.passwordHash = await bcrypt.hash(newPassword, 10);
+  user.mustChangePassword = false;
+  await user.save();
+
+  const profile = await getProfileForUser(user);
+  return {
+    user: sanitizeUser(user),
+    profile,
+  };
+}
+
 module.exports = {
   registerUser,
   loginUser,
   getCurrentSession,
+  changePassword,
+  sanitizeUser,
 };

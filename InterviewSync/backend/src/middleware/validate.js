@@ -8,7 +8,11 @@ function validate(schema, source = 'body') {
         path: issue.path.join('.'),
         message: issue.message,
       }));
-      return next(new ValidationError('Request validation failed', details));
+      const summaryMessage =
+        details.length === 1
+          ? details[0].message
+          : details.map((item) => item.message).join(' • ');
+      return next(new ValidationError(summaryMessage || 'Request validation failed', details));
     }
     req[source] = parsed.data;
     return next();

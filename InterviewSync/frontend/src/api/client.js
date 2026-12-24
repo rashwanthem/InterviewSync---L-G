@@ -29,11 +29,17 @@ export async function apiRequest(path, options = {}) {
   const payload = await response.json().catch(() => ({}));
 
   if (!response.ok || payload.success === false) {
-    const message = payload?.error?.message || `Request failed (${response.status})`;
+    const details = Array.isArray(payload?.error?.details) ? payload.error.details : [];
+    const detailMessage = details
+      .map((item) => item?.message)
+      .filter(Boolean)
+      .join(' • ');
+    const message =
+      detailMessage || payload?.error?.message || `Request failed (${response.status})`;
     const error = new Error(message);
     error.status = response.status;
     error.code = payload?.error?.code;
-    error.details = payload?.error?.details;
+    error.details = details;
     throw error;
   }
 

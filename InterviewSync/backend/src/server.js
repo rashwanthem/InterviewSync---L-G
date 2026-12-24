@@ -1,19 +1,9 @@
 const env = require('./config/env');
 const { connectDatabase, disconnectDatabase } = require('./config/db');
 const createApp = require('./app');
-const { seedDatabase } = require('./scripts/seed');
-const User = require('./models/User');
 
 async function startServer() {
-  const { usingInMemoryDb } = await connectDatabase();
-
-  if (usingInMemoryDb) {
-    const existingUsers = await User.countDocuments();
-    if (existingUsers === 0) {
-      await seedDatabase({ manageConnection: false });
-    }
-  }
-
+  await connectDatabase();
   const app = createApp();
 
   const server = app.listen(env.port, () => {
@@ -33,6 +23,6 @@ async function startServer() {
 }
 
 startServer().catch((err) => {
-  console.error('[server] Fatal startup error:', err);
+  console.error('[server] Fatal startup error:', err.message);
   process.exit(1);
 });

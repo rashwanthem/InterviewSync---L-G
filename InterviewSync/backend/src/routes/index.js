@@ -1,5 +1,7 @@
 const express = require('express');
 const authRoutes = require('./authRoutes');
+const adminRoutes = require('./adminRoutes');
+const structureRoutes = require('./structureRoutes');
 const candidateRoutes = require('./candidateRoutes');
 const interviewerRoutes = require('./interviewerRoutes');
 const roomRoutes = require('./roomRoutes');
@@ -21,6 +23,8 @@ router.get('/health', (_req, res) => {
 });
 
 router.use('/auth', authRoutes);
+router.use('/admin', adminRoutes);
+router.use('/structures', structureRoutes);
 router.use('/candidates', candidateRoutes);
 router.use('/interviewers', interviewerRoutes);
 router.use('/rooms', roomRoutes);

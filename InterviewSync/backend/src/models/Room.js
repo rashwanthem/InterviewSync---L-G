@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { ROOM_STATUS } = require('../constants/domain');
+const { ROOM_STATUS, ROOM_TYPES } = require('../constants/domain');
 
 const roomSchema = new mongoose.Schema(
   {
@@ -8,6 +8,12 @@ const roomSchema = new mongoose.Schema(
     floor: { type: Number, required: true, min: 1, index: true },
     cabin: { type: String, required: true, trim: true },
     capacity: { type: Number, default: 2, min: 1 },
+    roomType: {
+      type: String,
+      enum: Object.values(ROOM_TYPES),
+      default: ROOM_TYPES.CABIN,
+      index: true,
+    },
     status: {
       type: String,
       enum: Object.values(ROOM_STATUS),
@@ -18,6 +24,15 @@ const roomSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Interview',
       default: null,
+    },
+    createdByInterviewerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'InterviewerProfile',
+      default: null,
+    },
+    panelMembers: {
+      type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'InterviewerProfile' }],
+      default: [],
     },
     maintenanceReason: { type: String, default: '', trim: true },
   },

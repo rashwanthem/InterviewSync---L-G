@@ -143,6 +143,75 @@ export default function CandidateDashboard() {
         </div>
       )}
 
+      {/* Location Privacy Gate: awaiting interviewer acceptance vs confirmed Floor/Cabin */}
+      {candidate?.routingStatus === 'AWAITING_INTERVIEWER_CONFIRMATION' ? (
+        <div className="mb-6 rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-5 shadow-sm">
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#D97706] text-white">
+              <Clock className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-[#D97706]">
+                Awaiting Interviewer Confirmation
+              </p>
+              <p className="mt-0.5 text-base font-bold text-slate-900">
+                Your assignment is pending acceptance by the interviewer.
+              </p>
+              <p className="mt-0.5 text-xs text-slate-700">
+                For privacy and coordination, your floor and cabin number will appear here
+                immediately once the interviewer accepts.
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : (
+        candidate?.assignedFloor &&
+        candidate?.assignedCabin && (
+          <div className="mb-6 rounded-2xl border-2 border-[#4F46E5] bg-indigo-50/60 p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#4F46E5] text-white">
+                  <MapPin className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider text-[#4F46E5]">
+                    You Are Assigned — Please Proceed Now
+                  </p>
+                  <p className="mt-0.5 text-xl font-extrabold text-slate-900">
+                    Floor {candidate.assignedFloor}, Cabin {candidate.assignedCabin}
+                  </p>
+                  <p className="mt-0.5 text-sm text-slate-700">
+                    Round:{' '}
+                    <span className="font-semibold">
+                      {String(candidate.currentRound || '').replace(/_/g, ' ')}
+                    </span>
+                    {candidate.assignedInterviewId?.interviewerId?.fullName && (
+                      <>
+                        {' '}
+                        • Interviewer:{' '}
+                        <span className="font-semibold">
+                          {candidate.assignedInterviewId.interviewerId.fullName}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+              <StatusBadge value={candidate.status} />
+            </div>
+          </div>
+        )
+      )}
+
+      {/* Result Privacy Banner */}
+      {candidate?.resultVisibility !== 'RELEASED' && (
+        <div className="mb-6 rounded-2xl border border-[#E5E7EB] bg-slate-50 px-4 py-3 text-xs text-slate-700">
+          <span className="font-bold text-slate-900">Result Status: PENDING HR RELEASE.</span>{' '}
+          Your final outcome and round verdicts stay hidden until HR explicitly releases your
+          result.
+        </div>
+      )}
+
       {/* Live routing summary cards */}
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="card p-5">

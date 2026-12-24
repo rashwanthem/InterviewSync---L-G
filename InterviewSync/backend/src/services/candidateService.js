@@ -1,7 +1,7 @@
 const CandidateProfile = require('../models/CandidateProfile');
 const RoundLog = require('../models/RoundLog');
 const Interview = require('../models/Interview');
-const { CANDIDATE_STATUS } = require('../constants/domain');
+const { CANDIDATE_STATUS, RESULT_VISIBILITY, ASSIGNMENT_STATUS } = require('../constants/domain');
 const { NotFoundError } = require('../utils/errors');
 const { normalizeSkillList } = require('../utils/skills');
 
@@ -104,10 +104,10 @@ async function recomputeQueuePositions(session = null) {
 
 async function getCandidateRoutingByUserId(userId) {
   const candidate = await CandidateProfile.findOne({ userId })
-    .populate('assignedRoomId', 'name code floor cabin status')
+    .populate('assignedRoomId', 'name code floor cabin roomType status')
     .populate({
       path: 'assignedInterviewId',
-      select: 'round status floor cabin matchScore scheduledAt startedAt delayGraceUntil interviewerId',
+      select: 'round status assignmentMode assignmentStatus floor cabin matchScore scheduledAt startedAt delayGraceUntil interviewerId',
       populate: { path: 'interviewerId', select: 'fullName floor cabin' },
     })
     .lean();
@@ -116,12 +116,53 @@ async function getCandidateRoutingByUserId(userId) {
     throw new NotFoundError('Candidate profile not found');
   }
 
-  const timeline = await RoundLog.find({ candidateId: candidate._id })
+  const rawTimeline = await RoundLog.find({ candidateId: candidate._id })
     .sort({ createdAt: -1 })
     .lean();
 
+  const isReleased = candidate.resultVisibility === RESULT_VISIBILITY.RELEASED;
+  const isTerminalOutcome =
+    candidate.status === CANDIDATE_STATUS.SELECTED ||
+    candidate.status === CANDIDATE_STATUS.REJECTED;
+
+  // Location Privacy Gate: hide floor/cabin/room details until interviewer explicitly ACCEPTS.
+  const assignedInterview = candidate.assignedInterviewId;
+  const awaitingConfirmation =
+    Boolean(assignedInterview) &&
+    assignedInterview.assignmentStatus === ASSIGNMENT_STATUS.PENDING_INTERVIEWER_ACCEPTANCE;
+
+  // Mask final selection/rejection outcomes and feedback verdicts until HR explicitly releases results.
+  const sanitizedCandidate = {
+    ...candidate,
+    resultVisibility: candidate.resultVisibility || RESULT_VISIBILITY.HIDDEN,
+    resultStatus: isReleased ? candidate.status : 'PENDING_HR_RELEASE',
+    status: !isReleased && isTerminalOutcome ? 'PENDING_HR_RELEASE' : candidate.status,
+    routingStatus: awaitingConfirmation
+      ? 'AWAITING_INTERVIEWER_CONFIRMATION'
+      : assignedInterview
+      ? 'CONFIRMED'
+      : 'WAITING_IN_QUEUE',
+    assignedFloor: awaitingConfirmation ? null : candidate.assignedFloor,
+    assignedCabin: awaitingConfirmation ? '' : candidate.assignedCabin,
+    assignedRoomId: awaitingConfirmation ? null : candidate.assignedRoomId,
+    assignedInterviewId: awaitingConfirmation ? null : assignedInterview,
+  };
+
+  const timeline = isReleased
+    ? rawTimeline
+    : rawTimeline.map((log) =>
+        log.eventType === 'FEEDBACK_SUBMITTED'
+          ? {
+              ...log,
+              verdict: '',
+              summary: `${log.round} evaluation completed — result pending HR release.`,
+              metadata: {},
+            }
+          : log
+      );
+
   return {
-    candidate,
+    candidate: sanitizedCandidate,
     timeline,
   };
 }

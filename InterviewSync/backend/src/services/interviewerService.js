@@ -29,15 +29,19 @@ async function getInterviewerDashboard(userId) {
       .sort({ startTime: 1 })
       .lean(),
     Interview.find({
-      interviewerId: profile._id,
+      $or: [
+        { interviewerId: profile._id },
+        { 'panelMembers.interviewerId': profile._id },
+      ],
       status: { $in: [INTERVIEW_STATUS.SCHEDULED, INTERVIEW_STATUS.IN_PROGRESS] },
     })
       .populate(
         'candidateId',
         'fullName email phone primaryTechStack secondaryTechStack experienceYears links currentRound status notes'
       )
-      .populate('roomId', 'name code floor cabin status')
+      .populate('roomId', 'name code floor cabin roomType status')
       .populate('slotId', 'label startTime endTime status')
+      .populate('panelMembers.interviewerId', 'fullName email floor cabin')
       .sort({ scheduledAt: 1 })
       .lean(),
     Interview.find({

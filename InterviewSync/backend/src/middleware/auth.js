@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const env = require('../config/env');
 const User = require('../models/User');
+const { USER_STATUS } = require('../constants/domain');
 const { AuthError, ForbiddenError } = require('../utils/errors');
 const asyncHandler = require('../utils/asyncHandler');
 
@@ -19,16 +20,22 @@ const requireAuth = asyncHandler(async (req, _res, next) => {
     throw new AuthError('Invalid or expired authentication token');
   }
 
+  // Always re-check the live database record so deleted or disabled users are blocked immediately.
   const user = await User.findById(payload.sub).lean();
-  if (!user || !user.isActive) {
-    throw new AuthError('Account is inactive or no longer exists');
+  if (!user) {
+    throw new AuthError('Account no longer exists');
+  }
+
+  const isDisabled = user.status === USER_STATUS.DISABLED || user.isActive === false;
+  if (isDisabled) {
+    throw new AuthError('Account has been disabled by an administrator');
   }
 
   req.user = user;
   next();
 });
 
-function requireRole(...allowedRoles) {
+function authorizeRoles(...allowedRoles) {
   return (req, _res, next) => {
     if (!req.user) {
       return next(new AuthError());
@@ -42,5 +49,6 @@ function requireRole(...allowedRoles) {
 
 module.exports = {
   requireAuth,
-  requireRole,
+  authorizeRoles,
+  requireRole: authorizeRoles,
 };

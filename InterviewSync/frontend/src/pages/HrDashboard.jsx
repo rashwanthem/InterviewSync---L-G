@@ -1,17 +1,21 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
-  Sparkles,
   RefreshCw,
   AlertTriangle,
   CheckCircle2,
   Wrench,
-  Clock,
-  UserX,
   PauseCircle,
   RotateCcw,
   Plus,
   History,
   MapPin,
+  Eye,
+  EyeOff,
+  GitBranch,
+  ArrowRight,
+  Users,
+  LayoutGrid,
+  GripVertical,
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import StatusBadge from '../components/StatusBadge';
@@ -20,6 +24,73 @@ import FeedbackTimeline from '../components/FeedbackTimeline';
 import CandidateLinks from '../components/CandidateLinks';
 import { apiRequest } from '../api/client';
 
+function normalizeSkill(skill) {
+  return String(skill || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Pure deterministic skill-overlap matcher (no AI).
+ * Formula: (matchingPrimarySkills / totalCandidatePrimarySkills) * 100
+ */
+function computeCandidateMatch(candidate, interviewer) {
+  const required = candidate.primaryTechStack || [];
+  const interviewerSet = new Set((interviewer.preferredStacks || []).map(normalizeSkill));
+  const matchingSkills = required.filter((s) => interviewerSet.has(normalizeSkill(s)));
+  const missingSkills = required.filter((s) => !interviewerSet.has(normalizeSkill(s)));
+  const matchPercentage =
+    required.length === 0 ? 0 : Math.round((matchingSkills.length / required.length) * 100);
+
+  return {
+    matchPercentage,
+    matchingSkills,
+    missingSkills,
+    matchedCount: matchingSkills.length,
+    totalRequired: required.length,
+  };
+}
+
+function getInterviewerVisualState(interviewer, activeInterview) {
+  if (interviewer.emergencyMode) {
+    return {
+      key: 'UNAVAILABLE',
+      label: 'Emergency / Unavailable',
+      borderClass: 'border-rose-300 bg-rose-50/40',
+      headerBarClass: 'bg-[#DC2626]',
+      dotClass: 'bg-[#DC2626]',
+      badgeClass: 'bg-rose-100 text-[#DC2626] ring-rose-200',
+    };
+  }
+  if (activeInterview || !interviewer.isCurrentlyFree) {
+    return {
+      key: 'ONGOING',
+      label: 'Interview Ongoing',
+      borderClass: 'border-indigo-300 bg-indigo-50/40',
+      headerBarClass: 'bg-[#4F46E5]',
+      dotClass: 'bg-[#4F46E5] animate-pulse',
+      badgeClass: 'bg-indigo-100 text-[#4F46E5] ring-indigo-200',
+    };
+  }
+  const openSlots = (interviewer.slots || []).filter((s) => s.status === 'LOCKED_AVAILABLE');
+  if (openSlots.length === 0) {
+    return {
+      key: 'UNAVAILABLE',
+      label: 'No Locked Slot',
+      borderClass: 'border-rose-200 bg-rose-50/30',
+      headerBarClass: 'bg-[#DC2626]',
+      dotClass: 'bg-[#DC2626]',
+      badgeClass: 'bg-rose-100 text-[#DC2626] ring-rose-200',
+    };
+  }
+  return {
+    key: 'FREE',
+    label: 'Free & Available',
+    borderClass: 'border-emerald-300 bg-emerald-50/30',
+    headerBarClass: 'bg-[#059669]',
+    dotClass: 'bg-[#059669]',
+    badgeClass: 'bg-emerald-100 text-[#059669] ring-emerald-200',
+  };
+}
+
 export default function HrDashboard() {
   const [overview, setOverview] = useState({
     candidates: [],
@@ -27,18 +98,22 @@ export default function HrDashboard() {
     rooms: [],
     interviews: [],
   });
+  const [activeStructure, setActiveStructure] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
-  const [activeTab, setActiveTab] = useState('queue');
+  const [busyKey, setBusyKey] = useState('');
+  const [activeTab, setActiveTab] = useState('board');
+  const [draggedCandidate, setDraggedCandidate] = useState(null);
+  const [dragOverInterviewerId, setDragOverInterviewerId] = useState('');
 
-  // Smart matching
-  const [matchResult, setMatchResult] = useState(null);
-  const [matchingLoading, setMatchingLoading] = useState(false);
+  // Click-and-hold (long-press) interviewer picker popup
+  const holdTimerRef = useRef(null);
+  const [holdCandidate, setHoldCandidate] = useState(null);
+  const [holdingId, setHoldingId] = useState('');
 
-  // History + AI Summary modal
+  // History modal
   const [historyData, setHistoryData] = useState(null);
-  const [aiSummary, setAiSummary] = useState(null);
 
   // Exception action modal
   const [exceptionAction, setExceptionAction] = useState(null);
@@ -52,7 +127,9 @@ export default function HrDashboard() {
     floor: 2,
     cabin: '',
     capacity: 2,
+    roomType: 'CABIN',
   });
+  const [panelChoice, setPanelChoice] = useState({});
 
   const notify = (msg) => {
     setToast(msg);
@@ -62,8 +139,12 @@ export default function HrDashboard() {
   const loadOverview = useCallback(async () => {
     setError('');
     try {
-      const data = await apiRequest('/hr/overview');
+      const [data, structure] = await Promise.all([
+        apiRequest('/hr/overview'),
+        apiRequest('/structures/active').catch(() => null),
+      ]);
       setOverview(data);
+      setActiveStructure(structure);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -75,49 +156,162 @@ export default function HrDashboard() {
     loadOverview();
   }, [loadOverview]);
 
-  const handleFindMatches = async (candidate) => {
-    setMatchingLoading(true);
-    setError('');
-    try {
-      const data = await apiRequest(`/hr/recommendations/${candidate._id}`);
-      setMatchResult(data);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setMatchingLoading(false);
-    }
-  };
+  const waitingCandidates = useMemo(
+    () => overview.candidates.filter((c) => c.status === 'WAITING'),
+    [overview.candidates]
+  );
 
-  const handleApproveMatch = async (suggestion) => {
-    if (!matchResult) return;
+  const activeInterviews = useMemo(
+    () => overview.interviews.filter((i) => ['SCHEDULED', 'IN_PROGRESS'].includes(i.status)),
+    [overview.interviews]
+  );
+
+  const availableRooms = useMemo(
+    () => overview.rooms.filter((r) => r.status === 'AVAILABLE'),
+    [overview.rooms]
+  );
+
+  const activeByInterviewerId = useMemo(() => {
+    const map = new Map();
+    for (const interview of activeInterviews) {
+      const id = interview.interviewerId?._id || interview.interviewerId;
+      if (id) map.set(String(id), interview);
+    }
+    return map;
+  }, [activeInterviews]);
+
+  const candidatesWithFeedback = useMemo(() => {
+    const set = new Set();
+    for (const interview of overview.interviews) {
+      if (interview.status === 'COMPLETED' && interview.feedback) {
+        const candId = interview.candidateId?._id || interview.candidateId;
+        if (candId) set.add(String(candId));
+      }
+    }
+    return set;
+  }, [overview.interviews]);
+
+  const pickRoomForInterviewer = useCallback(
+    (interviewer) => {
+      if (availableRooms.length === 0) return null;
+      const defaultId = interviewer.defaultRoomId?._id || interviewer.defaultRoomId;
+      return (
+        availableRooms.find((r) => defaultId && String(r._id) === String(defaultId)) ||
+        availableRooms.find((r) => r.floor === interviewer.floor) ||
+        availableRooms[0]
+      );
+    },
+    [availableRooms]
+  );
+
+  const handleQuickAssign = async ({ candidate, interviewer, slot, room, matchPercentage }) => {
+    const key = `${interviewer._id}-${candidate._id}`;
+    setBusyKey(key);
+    setError('');
     try {
       await apiRequest('/hr/matches/approve', {
         method: 'POST',
         body: {
-          candidateId: matchResult.candidate.id,
-          interviewerId: suggestion.interviewer.id,
-          slotId: suggestion.slot.id,
-          roomId: suggestion.room.id,
+          candidateId: candidate._id,
+          interviewerId: interviewer._id,
+          slotId: slot._id,
+          roomId: room._id,
         },
       });
       notify(
-        `Matched ${matchResult.candidate.fullName} with ${suggestion.interviewer.fullName} (${suggestion.locationLabel}, ${suggestion.matchPercentage}% match).`
+        `Assigned ${candidate.fullName} to ${interviewer.fullName} in Floor ${room.floor}, Cabin ${room.cabin} (${matchPercentage}% skill match).`
       );
-      setMatchResult(null);
       loadOverview();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setBusyKey('');
     }
+  };
+
+  const handleDragStartCandidate = (e, candidate) => {
+    cancelHold();
+    setDraggedCandidate(candidate);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', candidate._id);
+  };
+
+  const startHoldCandidate = (candidate) => {
+    cancelHold();
+    setHoldingId(candidate._id);
+    holdTimerRef.current = setTimeout(() => {
+      setHoldingId('');
+      setHoldCandidate(candidate);
+    }, 450);
+  };
+
+  const cancelHold = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    setHoldingId('');
+  };
+
+  useEffect(() => () => cancelHold(), []);
+
+  const handleDragEndCandidate = () => {
+    setDraggedCandidate(null);
+    setDragOverInterviewerId('');
+  };
+
+  const handleDragOverInterviewer = (e, interviewer, isFree) => {
+    if (!draggedCandidate) return;
+    if (isFree) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (dragOverInterviewerId !== interviewer._id) {
+        setDragOverInterviewerId(interviewer._id);
+      }
+    }
+  };
+
+  const handleDropOnInterviewer = async (e, interviewer, visualKey, openSlots, assignedRoom) => {
+    e.preventDefault();
+    const candidate = draggedCandidate;
+    setDraggedCandidate(null);
+    setDragOverInterviewerId('');
+
+    if (!candidate) return;
+
+    if (!activeStructure) {
+      setError('Cannot assign candidate: no active interview structure is set by Admin.');
+      return;
+    }
+    if (visualKey !== 'FREE' || openSlots.length === 0) {
+      setError(`${interviewer.fullName} is not currently free to accept a candidate.`);
+      return;
+    }
+    if (!interviewer.eligibleRounds.includes(candidate.currentRound)) {
+      setError(
+        `${interviewer.fullName} is not eligible for ${candidate.currentRound}.`
+      );
+      return;
+    }
+    if (!assignedRoom) {
+      setError('No available room right now. Free a room or restore one from maintenance.');
+      return;
+    }
+
+    const match = computeCandidateMatch(candidate, interviewer);
+    await handleQuickAssign({
+      candidate,
+      interviewer,
+      slot: openSlots[0],
+      room: assignedRoom,
+      matchPercentage: match.matchPercentage,
+    });
   };
 
   const handleOpenHistory = async (candidateId) => {
     try {
-      const [history, summary] = await Promise.all([
-        apiRequest(`/candidates/${candidateId}/history`),
-        apiRequest(`/ai/feedback-summary/${candidateId}`).catch(() => null),
-      ]);
+      const history = await apiRequest(`/candidates/${candidateId}/history`);
       setHistoryData(history);
-      setAiSummary(summary);
     } catch (err) {
       setError(err.message);
     }
@@ -125,6 +319,7 @@ export default function HrDashboard() {
 
   const handleConfirmException = async () => {
     if (!exceptionAction) return;
+    setError('');
     try {
       if (exceptionAction.type === 'NO_SHOW') {
         await apiRequest(`/hr/interviews/${exceptionAction.id}/no-show`, {
@@ -137,13 +332,13 @@ export default function HrDashboard() {
           method: 'POST',
           body: { reason: exceptionReason },
         });
-        notify('Marked DELAYED with 10-minute grace period. Room and slot released.');
+        notify('Marked DELAYED with 10-minute grace window. Room and slot released.');
       } else if (exceptionAction.type === 'ON_HOLD') {
         await apiRequest(`/hr/candidates/${exceptionAction.id}/on-hold`, {
           method: 'POST',
           body: { reason: exceptionReason },
         });
-        notify('Candidate moved to ON_HOLD without locking a room or interviewer.');
+        notify('Candidate placed ON_HOLD without locking a room or interviewer.');
       }
       setExceptionAction(null);
       setExceptionReason('');
@@ -157,6 +352,24 @@ export default function HrDashboard() {
     try {
       await apiRequest(`/hr/candidates/${candidateId}/requeue`, { method: 'POST' });
       notify('Candidate returned to WAITING queue.');
+      loadOverview();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleToggleResultVisibility = async (candidate) => {
+    const nextVisibility = candidate.resultVisibility === 'RELEASED' ? 'HIDDEN' : 'RELEASED';
+    try {
+      await apiRequest(`/hr/candidates/${candidate._id}/result-visibility`, {
+        method: 'PATCH',
+        body: { visibility: nextVisibility },
+      });
+      notify(
+        `${candidate.fullName}'s result is now ${
+          nextVisibility === 'RELEASED' ? 'visible to candidate' : 'hidden from candidate'
+        }.`
+      );
       loadOverview();
     } catch (err) {
       setError(err.message);
@@ -180,6 +393,23 @@ export default function HrDashboard() {
     }
   };
 
+  const handleAddPanelMember = async (interviewId) => {
+    const interviewerId = panelChoice[interviewId];
+    if (!interviewerId) return;
+    setError('');
+    try {
+      await apiRequest(`/hr/interviews/${interviewId}/panel`, {
+        method: 'POST',
+        body: { interviewerId },
+      });
+      setPanelChoice((prev) => ({ ...prev, [interviewId]: '' }));
+      notify('Added co-interviewer to conference panel (pending their acceptance).');
+      loadOverview();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   const handleCreateRoom = async (e) => {
     e.preventDefault();
     try {
@@ -192,7 +422,7 @@ export default function HrDashboard() {
         },
       });
       setRoomModalOpen(false);
-      setNewRoom({ name: '', code: '', floor: 2, cabin: '', capacity: 2 });
+      setNewRoom({ name: '', code: '', floor: 2, cabin: '', capacity: 2, roomType: 'CABIN' });
       notify('Room added to floor allocator.');
       loadOverview();
     } catch (err) {
@@ -200,19 +430,19 @@ export default function HrDashboard() {
     }
   };
 
-  const waitingCandidates = overview.candidates.filter((c) => c.status === 'WAITING');
-  const activeInterviews = overview.interviews.filter((i) =>
-    ['SCHEDULED', 'IN_PROGRESS'].includes(i.status)
-  );
-  const availableRooms = overview.rooms.filter((r) => r.status === 'AVAILABLE');
-  const freeInterviewers = overview.interviewers.filter(
-    (i) => i.isCurrentlyFree && !i.emergencyMode
-  );
+  const freeCount = overview.interviewers.filter((i) => {
+    const active = activeByInterviewerId.get(String(i._id));
+    return getInterviewerVisualState(i, active).key === 'FREE';
+  }).length;
+  const unavailableCount = overview.interviewers.filter((i) => {
+    const active = activeByInterviewerId.get(String(i._id));
+    return getInterviewerVisualState(i, active).key === 'UNAVAILABLE';
+  }).length;
 
   return (
     <Layout
       title="HR Drive Coordinator"
-      subtitle="Smart skill-based matching, room & floor allocation, and real-time exception handling."
+      subtitle="Color-coded interviewer board with rule-based skill overlap recommendations and one-click routing."
       actions={
         <button type="button" onClick={loadOverview} className="btn-secondary">
           <RefreshCw className="h-4 w-4" />
@@ -221,45 +451,79 @@ export default function HrDashboard() {
       }
     >
       {error && (
-        <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+        <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-[#DC2626]">
           {error}
         </div>
       )}
       {toast && (
-        <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-          <CheckCircle2 className="h-4 w-4" />
+        <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-[#059669]">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
           {toast}
         </div>
       )}
 
+      {/* Active Interview Structure Banner */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E5E7EB] bg-slate-50/70 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <GitBranch className="h-4 w-4 text-[#4F46E5]" />
+          <span className="font-bold text-slate-900">
+            {activeStructure
+              ? `Active Structure: ${activeStructure.name}`
+              : 'No Active Interview Structure (Scheduling Blocked)'}
+          </span>
+          {activeStructure?.rounds?.map((r, i) => (
+            <span
+              key={r.code}
+              className="rounded-lg border border-[#E5E7EB] bg-white px-2 py-0.5 font-medium text-slate-700"
+            >
+              {i + 1}. {r.code} ({r.type})
+            </span>
+          ))}
+        </div>
+
+        {/* Status color legend */}
+        <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#059669]" />
+            Free ({freeCount})
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#4F46E5] animate-pulse" />
+            Ongoing ({activeInterviews.length})
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#DC2626]" />
+            Unavailable ({unavailableCount})
+          </span>
+        </div>
+      </div>
+
       {/* KPI Strip */}
       <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <div className="card p-5">
+        <div className="card animate-card-in p-5">
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
             Waiting Queue
           </p>
-          <p className="mt-1 text-3xl font-extrabold text-amber-600">{waitingCandidates.length}</p>
+          <p className="mt-1 text-3xl font-extrabold text-[#D97706]">{waitingCandidates.length}</p>
           <p className="mt-1 text-xs text-slate-500">
             {overview.candidates.filter((c) => c.isDuplicateFlag).length} flagged duplicate(s)
           </p>
         </div>
-        <div className="card p-5">
-          <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-            Active Rounds
-          </p>
-          <p className="mt-1 text-3xl font-extrabold text-indigo-600">{activeInterviews.length}</p>
-          <p className="mt-1 text-xs text-slate-500">Atomic lock protected</p>
-        </div>
-        <div className="card p-5">
+        <div className="card animate-card-in p-5" style={{ animationDelay: '50ms' }}>
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
             Free Interviewers
           </p>
-          <p className="mt-1 text-3xl font-extrabold text-emerald-600">{freeInterviewers.length}</p>
-          <p className="mt-1 text-xs text-slate-500">
-            of {overview.interviewers.length} total panelist(s)
-          </p>
+          <p className="mt-1 text-3xl font-extrabold text-[#059669]">{freeCount}</p>
+          <p className="mt-1 text-xs text-slate-500">Ready to accept candidates</p>
         </div>
-        <div className="card p-5">
+        <div className="card animate-card-in p-5" style={{ animationDelay: '100ms' }}>
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Ongoing Rounds
+          </p>
+          <p className="mt-1 text-3xl font-extrabold text-[#4F46E5]">{activeInterviews.length}</p>
+          <p className="mt-1 text-xs text-slate-500">Atomic lock protected</p>
+        </div>
+        <div className="card animate-card-in p-5" style={{ animationDelay: '150ms' }}>
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
             Rooms Available
           </p>
@@ -271,220 +535,505 @@ export default function HrDashboard() {
       </div>
 
       {/* Tabs */}
-      <div className="mb-5 flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+      <div className="mb-5 flex flex-wrap gap-2 border-b border-[#E5E7EB] pb-3">
         {[
-          { key: 'queue', label: `Candidates & Queue (${overview.candidates.length})` },
-          { key: 'active', label: `Active Interviews (${activeInterviews.length})` },
-          { key: 'rooms', label: `Rooms & Floors (${overview.rooms.length})` },
-        ].map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            onClick={() => setActiveTab(tab.key)}
-            className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
-              activeTab === tab.key
-                ? 'bg-brand-600 text-white shadow-sm'
-                : 'bg-white text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+          { key: 'board', label: `Interviewer Board (${overview.interviewers.length})`, icon: LayoutGrid },
+          { key: 'queue', label: `Candidates & Queue (${overview.candidates.length})`, icon: Users },
+          { key: 'rooms', label: `Rooms & Floors (${overview.rooms.length})`, icon: MapPin },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveTab(tab.key)}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                activeTab === tab.key
+                  ? 'bg-[#4F46E5] text-white shadow-sm'
+                  : 'border border-[#E5E7EB] bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              {tab.label}
+            </button>
+          );
+        })}
       </div>
 
       {loading ? (
-        <div className="card p-10 text-center text-sm text-slate-500">Loading drive data...</div>
-      ) : activeTab === 'queue' ? (
-        <div className="card overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="px-4 py-3">Queue</th>
-                  <th className="px-4 py-3">Candidate</th>
-                  <th className="px-4 py-3">Tech Stack</th>
-                  <th className="px-4 py-3">Round & Status</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {overview.candidates.map((candidate) => (
-                  <tr key={candidate._id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3.5 font-bold text-slate-700">
-                      {candidate.queuePosition ? `#${candidate.queuePosition}` : '—'}
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-slate-900">{candidate.fullName}</span>
-                        {candidate.isDuplicateFlag && (
-                          <span
-                            className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800"
-                            title={(candidate.duplicateReasons || []).join('; ')}
-                          >
-                            <AlertTriangle className="h-3 w-3" />
-                            Duplicate Flag
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-500">{candidate.email}</p>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <div className="flex flex-wrap gap-1">
-                        {(candidate.primaryTechStack || []).map((skill) => (
-                          <span
-                            key={skill}
-                            className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700"
-                          >
-                            {skill}
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <StatusBadge value={candidate.currentRound} />
-                        <StatusBadge value={candidate.status} />
-                      </div>
-                      {candidate.assignedFloor && (
-                        <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-500">
-                          <MapPin className="h-3 w-3" />
-                          Floor {candidate.assignedFloor}, Cabin {candidate.assignedCabin}
+        <div className="card p-10 text-center text-sm text-slate-500">Loading drive board...</div>
+      ) : activeTab === 'board' ? (
+        <div className="space-y-5">
+          {/* Draggable Waiting Queue Tray */}
+          {waitingCandidates.length > 0 && (
+            <div className="rounded-2xl border border-[#E5E7EB] bg-slate-50/70 p-4">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Drag onto a Green Card — or Click &amp; Hold a Candidate for Quick Match Popup
+                </p>
+                <span className="text-[11px] text-slate-500">
+                  {waitingCandidates.length} waiting
+                </span>
+              </div>
+              <div className="flex gap-2.5 overflow-x-auto pb-1">
+                {waitingCandidates.map((cand) => (
+                  <div
+                    key={cand._id}
+                    draggable
+                    onDragStart={(e) => handleDragStartCandidate(e, cand)}
+                    onDragEnd={handleDragEndCandidate}
+                    onPointerDown={() => startHoldCandidate(cand)}
+                    onPointerUp={cancelHold}
+                    onPointerLeave={cancelHold}
+                    onPointerCancel={cancelHold}
+                    title="Drag to a free interviewer, or click and hold to view all matching interviewers"
+                    className={`flex shrink-0 cursor-grab select-none items-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 shadow-sm transition-all duration-150 hover:border-[#4F46E5] active:cursor-grabbing ${
+                      holdingId === cand._id
+                        ? 'scale-95 border-[#4F46E5] bg-indigo-50 ring-2 ring-[#4F46E5]/40'
+                        : draggedCandidate?._id === cand._id
+                        ? 'scale-95 opacity-60 ring-2 ring-[#4F46E5]'
+                        : ''
+                    }`}
+                  >
+                    <GripVertical className="h-4 w-4 text-slate-400" />
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">{cand.fullName}</p>
+                      <p className="text-[10px] text-slate-500">
+                        {cand.currentRound} • {(cand.primaryTechStack || []).slice(0, 2).join(', ')}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+          {overview.interviewers.map((interviewer, idx) => {
+            const activeInterview = activeByInterviewerId.get(String(interviewer._id)) || null;
+            const visual = getInterviewerVisualState(interviewer, activeInterview);
+            const openSlots = (interviewer.slots || []).filter(
+              (s) => s.status === 'LOCKED_AVAILABLE'
+            );
+            const assignedRoom = pickRoomForInterviewer(interviewer);
+            const isDropEligible =
+              Boolean(draggedCandidate) &&
+              visual.key === 'FREE' &&
+              openSlots.length > 0 &&
+              interviewer.eligibleRounds.includes(draggedCandidate.currentRound);
+            const isDropActive = dragOverInterviewerId === interviewer._id && isDropEligible;
+            const dragMatch = isDropEligible
+              ? computeCandidateMatch(draggedCandidate, interviewer)
+              : null;
+
+            // Compute top rule-based candidate recommendations directly for this interviewer card
+            const recommendations =
+              visual.key === 'FREE'
+                ? waitingCandidates
+                    .filter((cand) => interviewer.eligibleRounds.includes(cand.currentRound))
+                    .map((cand) => ({
+                      candidate: cand,
+                      ...computeCandidateMatch(cand, interviewer),
+                    }))
+                    .sort((a, b) => b.matchPercentage - a.matchPercentage)
+                    .slice(0, 2)
+                : [];
+
+            return (
+              <article
+                key={interviewer._id}
+                onDragOver={(e) => handleDragOverInterviewer(e, interviewer, isDropEligible)}
+                onDragLeave={() => {
+                  if (dragOverInterviewerId === interviewer._id) {
+                    setDragOverInterviewerId('');
+                  }
+                }}
+                onDrop={(e) =>
+                  handleDropOnInterviewer(e, interviewer, visual.key, openSlots, assignedRoom)
+                }
+                style={{ animationDelay: `${idx * 60}ms` }}
+                className={`animate-card-in card-interactive overflow-hidden rounded-2xl border-2 shadow-sm ${
+                  isDropActive
+                    ? 'scale-[1.02] border-dashed border-[#059669] bg-emerald-50 ring-4 ring-emerald-200/70'
+                    : isDropEligible
+                    ? 'border-dashed border-[#059669] bg-emerald-50/50'
+                    : visual.borderClass
+                }`}
+              >
+                {/* Colored top status stripe */}
+                <div className={`h-1.5 w-full ${visual.headerBarClass}`} />
+
+                <div className="p-5">
+                  {isDropEligible && (
+                    <div className="mb-3 rounded-xl border border-dashed border-[#059669] bg-white px-3 py-2 text-center text-xs font-bold text-[#059669]">
+                      Drop {draggedCandidate.fullName} here to assign ({dragMatch.matchPercentage}% skill match)
+                    </div>
+                  )}
+                  {/* Card header */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">
+                        {interviewer.fullName}
+                      </h3>
+                      <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-600">
+                        <MapPin className="h-3.5 w-3.5" />
+                        Floor {interviewer.floor}, Cabin {interviewer.cabin}
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-bold ring-1 ring-inset ${visual.badgeClass}`}
+                    >
+                      <span className={`h-2 w-2 rounded-full ${visual.dotClass}`} />
+                      {visual.label}
+                    </span>
+                  </div>
+
+                  {/* Eligible rounds & stack tags */}
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {(interviewer.eligibleRounds || []).map((round) => (
+                      <StatusBadge key={round} value={round} />
+                    ))}
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {(interviewer.preferredStacks || []).map((stack) => (
+                      <span
+                        key={stack}
+                        className="rounded-md border border-[#E5E7EB] bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                      >
+                        {stack}
+                      </span>
+                    ))}
+                  </div>
+
+                  {/* State-specific body */}
+                  {visual.key === 'ONGOING' && activeInterview ? (
+                    <div className="mt-4 rounded-xl border border-indigo-200 bg-white p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-bold uppercase tracking-wider text-[#4F46E5]">
+                          {activeInterview.assignmentStatus === 'PENDING_INTERVIEWER_ACCEPTANCE'
+                            ? 'Awaiting Acceptance'
+                            : 'Currently Interviewing'}
                         </p>
+                        <StatusBadge
+                          value={
+                            activeInterview.assignmentStatus === 'PENDING_INTERVIEWER_ACCEPTANCE'
+                              ? 'PENDING_INTERVIEWER_ACCEPTANCE'
+                              : activeInterview.status
+                          }
+                        />
+                      </div>
+                      <p className="mt-1 text-sm font-bold text-slate-900">
+                        {activeInterview.candidateId?.fullName}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {activeInterview.round} • Floor {activeInterview.floor}, Cabin{' '}
+                        {activeInterview.cabin} • {activeInterview.matchScore}% match
+                      </p>
+                      {activeInterview.assignmentMode === 'PANEL_CONFERENCE' && (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          <StatusBadge value="PANEL_CONFERENCE" />
+                          {(activeInterview.panelMembers || []).map((pm) => (
+                            <span
+                              key={pm.interviewerId?._id || pm.interviewerId}
+                              className="rounded-md bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700"
+                            >
+                              {pm.interviewerId?.fullName || 'Panelist'} ({pm.status === 'ACCEPTED' ? '✓' : '…'})
+                            </span>
+                          ))}
+                        </div>
                       )}
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <div className="flex flex-wrap justify-end gap-1.5">
-                        {candidate.status === 'WAITING' && (
-                          <button
-                            type="button"
-                            onClick={() => handleFindMatches(candidate)}
-                            className="btn-primary !px-3 !py-1.5 text-xs"
-                          >
-                            <Sparkles className="h-3.5 w-3.5" />
-                            Smart Match
-                          </button>
-                        )}
-                        {['DELAYED', 'ON_HOLD', 'NO_SHOW'].includes(candidate.status) && (
-                          <button
-                            type="button"
-                            onClick={() => handleRequeue(candidate._id)}
-                            className="btn-secondary !px-2.5 !py-1.5 text-xs"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            Re-queue
-                          </button>
-                        )}
-                        {candidate.status === 'WAITING' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExceptionAction({
-                                type: 'ON_HOLD',
-                                id: candidate._id,
-                                label: candidate.fullName,
-                              })
-                            }
-                            className="btn-secondary !px-2.5 !py-1.5 text-xs"
-                          >
-                            <PauseCircle className="h-3.5 w-3.5" />
-                            Hold
-                          </button>
-                        )}
+                      <div className="mt-2.5 flex gap-1.5">
+                        <select
+                          aria-label="Add panelist"
+                          className="input-field !py-1 text-[11px]"
+                          value={panelChoice[activeInterview._id] || ''}
+                          onChange={(e) =>
+                            setPanelChoice((prev) => ({
+                              ...prev,
+                              [activeInterview._id]: e.target.value,
+                            }))
+                          }
+                        >
+                          <option value="">+ Add Co-Interviewer...</option>
+                          {overview.interviewers
+                            .filter((iv) => String(iv._id) !== String(interviewer._id))
+                            .map((iv) => (
+                              <option key={iv._id} value={iv._id}>
+                                {iv.fullName}
+                              </option>
+                            ))}
+                        </select>
                         <button
                           type="button"
-                          onClick={() => handleOpenHistory(candidate._id)}
-                          className="btn-secondary !px-2.5 !py-1.5 text-xs"
+                          disabled={!panelChoice[activeInterview._id]}
+                          onClick={() => handleAddPanelMember(activeInterview._id)}
+                          className="btn-secondary !px-2.5 !py-1 text-[11px]"
                         >
-                          <History className="h-3.5 w-3.5" />
-                          Timeline
+                          Add
                         </button>
                       </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </div>
+                  ) : visual.key === 'UNAVAILABLE' ? (
+                    <div className="mt-4 rounded-xl border border-rose-200 bg-white p-3.5 text-xs text-[#DC2626]">
+                      {interviewer.emergencyMode
+                        ? `Emergency active: ${interviewer.emergencyReason || 'Unavailable'}`
+                        : 'Waiting for this interviewer to lock an availability slot.'}
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-2.5">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                        <span>
+                          Open Slot: {openSlots[0].startTime}–{openSlots[0].endTime}
+                        </span>
+                        <span>
+                          {assignedRoom
+                            ? `Room: F${assignedRoom.floor}-${assignedRoom.cabin}`
+                            : 'No free room'}
+                        </span>
+                      </div>
+
+                      <div className="space-y-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                          Recommended Waiting Candidates
+                        </p>
+                        {recommendations.length === 0 ? (
+                          <div className="rounded-xl border border-dashed border-emerald-200 bg-white p-3 text-center text-xs text-slate-500">
+                            No waiting candidate matches this interviewer’s eligible rounds.
+                          </div>
+                        ) : (
+                          recommendations.map((rec) => {
+                            const actionKey = `${interviewer._id}-${rec.candidate._id}`;
+                            return (
+                              <div
+                                key={rec.candidate._id}
+                                draggable
+                                onDragStart={(e) => handleDragStartCandidate(e, rec.candidate)}
+                                onDragEnd={handleDragEndCandidate}
+                                onPointerDown={() => startHoldCandidate(rec.candidate)}
+                                onPointerUp={cancelHold}
+                                onPointerLeave={cancelHold}
+                                onPointerCancel={cancelHold}
+                                title="Drag to reassign, or click and hold to see all matching interviewers"
+                                className={`cursor-grab select-none rounded-xl border border-emerald-200 bg-white p-3 transition-all duration-150 hover:border-[#059669] active:cursor-grabbing ${
+                                  holdingId === rec.candidate._id
+                                    ? 'scale-[0.98] border-[#4F46E5] bg-indigo-50/60 ring-2 ring-[#4F46E5]/40'
+                                    : draggedCandidate?._id === rec.candidate._id
+                                    ? 'opacity-50 ring-2 ring-[#4F46E5]'
+                                    : ''
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex min-w-0 items-start gap-1.5">
+                                    <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                    <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="truncate text-sm font-bold text-slate-900">
+                                        {rec.candidate.fullName}
+                                      </p>
+                                      {rec.candidate.isDuplicateFlag && (
+                                        <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-[#D97706]">
+                                          <AlertTriangle className="h-2.5 w-2.5" />
+                                          Dup
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[11px] text-slate-500">
+                                      {rec.candidate.currentRound} • {rec.matchedCount}/
+                                      {rec.totalRequired} skills matched
+                                    </p>
+                                    </div>
+                                  </div>
+                                  <span className="whitespace-nowrap rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-extrabold text-[#059669]">
+                                    {rec.matchPercentage}%
+                                  </span>
+                                </div>
+
+                                <div className="mt-2 flex flex-wrap gap-1">
+                                  {rec.matchingSkills.map((s) => (
+                                    <span
+                                      key={s}
+                                      className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#059669]"
+                                    >
+                                      ✓ {s}
+                                    </span>
+                                  ))}
+                                  {rec.missingSkills.map((s) => (
+                                    <span
+                                      key={s}
+                                      className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-400"
+                                    >
+                                      {s}
+                                    </span>
+                                  ))}
+                                </div>
+
+                                <button
+                                  type="button"
+                                  disabled={
+                                    !assignedRoom || !activeStructure || busyKey === actionKey
+                                  }
+                                  onClick={() =>
+                                    handleQuickAssign({
+                                      candidate: rec.candidate,
+                                      interviewer,
+                                      slot: openSlots[0],
+                                      room: assignedRoom,
+                                      matchPercentage: rec.matchPercentage,
+                                    })
+                                  }
+                                  className="btn-success mt-2.5 w-full !py-1.5 text-xs"
+                                >
+                                  {busyKey === actionKey ? (
+                                    'Assigning...'
+                                  ) : (
+                                    <>
+                                      Assign & Route
+                                      <ArrowRight className="h-3.5 w-3.5" />
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </article>
+            );
+          })}
           </div>
         </div>
-      ) : activeTab === 'active' ? (
-        <div className="card overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="px-4 py-3">Candidate</th>
-                  <th className="px-4 py-3">Interviewer</th>
-                  <th className="px-4 py-3">Location & Match</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Exception Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {activeInterviews.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-4 py-10 text-center text-sm text-slate-500">
-                      No active interviews right now.
-                    </td>
-                  </tr>
-                ) : (
-                  activeInterviews.map((interview) => (
-                    <tr key={interview._id}>
-                      <td className="px-4 py-3.5">
-                        <p className="font-semibold text-slate-900">
-                          {interview.candidateId?.fullName}
-                        </p>
-                        <StatusBadge value={interview.round} className="mt-1" />
-                      </td>
-                      <td className="px-4 py-3.5 text-slate-700">
-                        {interview.interviewerId?.fullName}
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <p className="text-xs font-semibold text-slate-800">
-                          Floor {interview.floor}, Cabin {interview.cabin}
-                        </p>
-                        <p className="text-xs text-emerald-700">{interview.matchScore}% match</p>
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <StatusBadge value={interview.status} />
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <div className="flex flex-wrap justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExceptionAction({
-                                type: 'DELAYED',
-                                id: interview._id,
-                                label: interview.candidateId?.fullName,
-                              })
-                            }
-                            className="btn-secondary !px-2.5 !py-1.5 text-xs text-orange-700"
-                          >
-                            <Clock className="h-3.5 w-3.5" />
-                            Delay (10m)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExceptionAction({
-                                type: 'NO_SHOW',
-                                id: interview._id,
-                                label: interview.candidateId?.fullName,
-                              })
-                            }
-                            className="btn-danger !px-2.5 !py-1.5 text-xs"
-                          >
-                            <UserX className="h-3.5 w-3.5" />
-                            No-Show
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+      ) : activeTab === 'queue' ? (
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {overview.candidates.map((candidate, idx) => (
+            <div
+              key={candidate._id}
+              style={{ animationDelay: `${idx * 45}ms` }}
+              className="card animate-card-in card-interactive p-5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-bold text-slate-900">{candidate.fullName}</h3>
+                    {candidate.queuePosition && (
+                      <span className="rounded-lg bg-amber-50 px-2 py-0.5 text-xs font-bold text-[#D97706] ring-1 ring-amber-200">
+                        #{candidate.queuePosition}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500">{candidate.email}</p>
+                </div>
+                <StatusBadge value={candidate.status} />
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <StatusBadge value={candidate.currentRound} />
+                <StatusBadge value={candidate.resultVisibility || 'HIDDEN'} />
+                {candidate.isDuplicateFlag && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-[#D97706]"
+                    title={(candidate.duplicateReasons || []).join('; ')}
+                  >
+                    <AlertTriangle className="h-3 w-3" />
+                    Duplicate Flag
+                  </span>
                 )}
-              </tbody>
-            </table>
-          </div>
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-1">
+                {(candidate.primaryTechStack || []).map((skill) => (
+                  <span
+                    key={skill}
+                    className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                  >
+                    {skill}
+                  </span>
+                ))}
+              </div>
+
+              {candidate.assignedFloor && (
+                <p className="mt-2.5 flex items-center gap-1 text-xs font-semibold text-[#4F46E5]">
+                  <MapPin className="h-3.5 w-3.5" />
+                  Floor {candidate.assignedFloor}, Cabin {candidate.assignedCabin}
+                </p>
+              )}
+
+              <div className="mt-4 flex flex-wrap gap-2 border-t border-[#E5E7EB] pt-3">
+                {['DELAYED', 'ON_HOLD', 'NO_SHOW'].includes(candidate.status) && (
+                  <button
+                    type="button"
+                    onClick={() => handleRequeue(candidate._id)}
+                    className="btn-secondary !px-2.5 !py-1.5 text-xs"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Re-queue
+                  </button>
+                )}
+                {candidate.status === 'WAITING' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExceptionAction({
+                        type: 'ON_HOLD',
+                        id: candidate._id,
+                        label: candidate.fullName,
+                      })
+                    }
+                    className="btn-warning !px-2.5 !py-1.5 text-xs"
+                  >
+                    <PauseCircle className="h-3.5 w-3.5" />
+                    Hold
+                  </button>
+                )}
+                {(() => {
+                  const hasFeedback = candidatesWithFeedback.has(String(candidate._id));
+                  const isReleased = candidate.resultVisibility === 'RELEASED';
+                  const canRelease = hasFeedback || isReleased;
+                  return (
+                    <button
+                      type="button"
+                      disabled={!canRelease}
+                      onClick={() => handleToggleResultVisibility(candidate)}
+                      title={
+                        canRelease
+                          ? 'Toggle whether candidate can see their result'
+                          : 'Disabled until an interviewer submits evaluation feedback'
+                      }
+                      className={
+                        isReleased
+                          ? 'btn-secondary !px-2.5 !py-1.5 text-xs'
+                          : canRelease
+                          ? 'btn-success !px-2.5 !py-1.5 text-xs'
+                          : 'inline-flex cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-400'
+                      }
+                    >
+                      {isReleased ? (
+                        <>
+                          <EyeOff className="h-3.5 w-3.5" />
+                          Hide Result
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="h-3.5 w-3.5" />
+                          Release Result
+                        </>
+                      )}
+                    </button>
+                  );
+                })()}
+                <button
+                  type="button"
+                  onClick={() => handleOpenHistory(candidate._id)}
+                  className="btn-secondary !px-2.5 !py-1.5 text-xs"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  Timeline
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       ) : (
         <div>
@@ -495,163 +1044,204 @@ export default function HrDashboard() {
             </button>
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {overview.rooms.map((room) => (
-              <div key={room._id} className="card p-5">
-                <div className="flex items-start justify-between">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900">{room.name}</h3>
-                    <p className="text-xs text-slate-500">
-                      {room.code} • Floor {room.floor}, Cabin {room.cabin}
-                    </p>
+            {overview.rooms.map((room, idx) => {
+              const roomBorder =
+                room.status === 'AVAILABLE'
+                  ? 'border-emerald-300 bg-emerald-50/20'
+                  : room.status === 'OCCUPIED'
+                  ? 'border-indigo-300 bg-indigo-50/30'
+                  : 'border-rose-200 bg-rose-50/30';
+              return (
+                <div
+                  key={room._id}
+                  style={{ animationDelay: `${idx * 45}ms` }}
+                  className={`animate-card-in card-interactive rounded-2xl border-2 p-5 shadow-sm ${roomBorder}`}
+                >
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">{room.name}</h3>
+                      <p className="text-xs text-slate-500">
+                        {room.code} • Floor {room.floor}, Cabin {room.cabin}
+                      </p>
+                    </div>
+                    <StatusBadge value={room.status} />
                   </div>
-                  <StatusBadge value={room.status} />
+
+                  {room.status === 'OCCUPIED' && room.currentInterviewId && (
+                    <p className="mt-3 rounded-xl border border-indigo-200 bg-white p-2.5 text-xs text-indigo-800">
+                      Occupied by{' '}
+                      <span className="font-semibold">
+                        {room.currentInterviewId.candidateId?.fullName}
+                      </span>{' '}
+                      ({room.currentInterviewId.round})
+                    </p>
+                  )}
+
+                  {room.status === 'MAINTENANCE' && (
+                    <p className="mt-3 rounded-xl border border-rose-200 bg-white p-2.5 text-xs text-[#DC2626]">
+                      Excluded from matching: {room.maintenanceReason || 'Under maintenance'}
+                    </p>
+                  )}
+
+                  {room.status !== 'OCCUPIED' && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleMaintenance(room)}
+                      className="btn-secondary mt-4 w-full !py-1.5 text-xs"
+                    >
+                      <Wrench className="h-3.5 w-3.5" />
+                      {room.status === 'MAINTENANCE'
+                        ? 'Restore to Available'
+                        : 'Mark Maintenance'}
+                    </button>
+                  )}
                 </div>
-
-                {room.status === 'OCCUPIED' && room.currentInterviewId && (
-                  <p className="mt-3 rounded-xl bg-indigo-50 p-2.5 text-xs text-indigo-800">
-                    Occupied by{' '}
-                    <span className="font-semibold">
-                      {room.currentInterviewId.candidateId?.fullName}
-                    </span>{' '}
-                    ({room.currentInterviewId.round})
-                  </p>
-                )}
-
-                {room.status === 'MAINTENANCE' && (
-                  <p className="mt-3 rounded-xl bg-slate-100 p-2.5 text-xs text-slate-600">
-                    Excluded from matching: {room.maintenanceReason || 'Under maintenance'}
-                  </p>
-                )}
-
-                {room.status !== 'OCCUPIED' && (
-                  <button
-                    type="button"
-                    onClick={() => handleToggleMaintenance(room)}
-                    className="btn-secondary mt-4 w-full !py-1.5 text-xs"
-                  >
-                    <Wrench className="h-3.5 w-3.5" />
-                    {room.status === 'MAINTENANCE'
-                      ? 'Restore to Available'
-                      : 'Mark Maintenance'}
-                  </button>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* Smart Recommendation Engine Modal */}
-      <Modal
-        open={Boolean(matchResult) || matchingLoading}
-        title={
-          matchResult
-            ? `Smart Matches for ${matchResult.candidate.fullName}`
-            : 'Computing Smart Matches...'
-        }
-        subtitle={
-          matchResult
-            ? `Round: ${matchResult.candidate.currentRound} • Required: ${matchResult.candidate.primaryTechStack.join(', ')}`
-            : 'Applying hard filters & skill overlap formula...'
-        }
-        maxWidth="max-w-2xl"
-        onClose={() => setMatchResult(null)}
-      >
-        {matchingLoading ? (
-          <div className="py-8 text-center text-sm text-slate-500">Ranking interviewers...</div>
-        ) : matchResult?.suggestions?.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-sm text-slate-500">
-            No eligible interviewer + available room pairs found right now. Verify locked slots or
-            room maintenance status.
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {matchResult?.suggestions.map((suggestion) => (
-              <div
-                key={`${suggestion.interviewer.id}-${suggestion.slot.id}`}
-                className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <p className="text-base font-bold text-slate-900">
-                        {suggestion.interviewer.fullName}
-                      </p>
-                      <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-extrabold text-emerald-800">
-                        {suggestion.matchPercentage}% Match ({suggestion.matchedCount}/
-                        {suggestion.totalRequired})
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-slate-600">
-                      {suggestion.locationLabel} • Window: {suggestion.slot.startTime}–
-                      {suggestion.slot.endTime} ({suggestion.slot.label})
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleApproveMatch(suggestion)}
-                    className="btn-primary !px-3.5 !py-2 text-xs"
-                  >
-                    Approve & Route
-                  </button>
+      {/* Click-and-Hold Animated Interviewer Picker Popup */}
+      {holdCandidate && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm"
+          onClick={() => setHoldCandidate(null)}
+        >
+          <div
+            className="animate-popup-in w-full max-w-xl overflow-hidden rounded-3xl border border-[#E5E7EB] bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="h-1.5 w-full bg-[#4F46E5]" />
+            <div className="p-6">
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#4F46E5]">
+                    Map Candidate to Interviewer
+                  </p>
+                  <h3 className="mt-0.5 text-xl font-bold text-slate-900">
+                    {holdCandidate.fullName}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Round: {holdCandidate.currentRound} • Skills:{' '}
+                    {(holdCandidate.primaryTechStack || []).join(', ')}
+                  </p>
                 </div>
-
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {suggestion.matchingSkills.map((skill) => (
-                    <span
-                      key={skill}
-                      className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200"
-                    >
-                      ✓ {skill}
-                    </span>
-                  ))}
-                  {suggestion.missingSkills.map((skill) => (
-                    <span
-                      key={skill}
-                      className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500"
-                    >
-                      {skill}
-                    </span>
-                  ))}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setHoldCandidate(null)}
+                  className="btn-secondary !px-3 !py-1.5 text-xs"
+                >
+                  Close
+                </button>
               </div>
-            ))}
-          </div>
-        )}
-      </Modal>
 
-      {/* Candidate Multi-Round Timeline & AI Summary Modal */}
+              {(() => {
+                const eligible = overview.interviewers
+                  .map((iv) => {
+                    const active = activeByInterviewerId.get(String(iv._id));
+                    const visual = getInterviewerVisualState(iv, active);
+                    const openSlots = (iv.slots || []).filter(
+                      (s) => s.status === 'LOCKED_AVAILABLE'
+                    );
+                    const room = pickRoomForInterviewer(iv);
+                    const match = computeCandidateMatch(holdCandidate, iv);
+                    return { iv, visual, openSlots, room, match };
+                  })
+                  .filter(
+                    ({ iv, visual, openSlots }) =>
+                      visual.key === 'FREE' &&
+                      openSlots.length > 0 &&
+                      iv.eligibleRounds.includes(holdCandidate.currentRound)
+                  )
+                  .sort((a, b) => b.match.matchPercentage - a.match.matchPercentage);
+
+                if (eligible.length === 0) {
+                  return (
+                    <div className="rounded-2xl border border-dashed border-[#E5E7EB] bg-slate-50 p-6 text-center text-sm text-slate-500">
+                      No free eligible interviewers right now for {holdCandidate.currentRound}.
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
+                    {eligible.map(({ iv, openSlots, room, match }, idx) => (
+                      <div
+                        key={iv._id}
+                        style={{ animationDelay: `${idx * 55}ms` }}
+                        className="animate-card-in flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-emerald-200 bg-emerald-50/30 p-3.5 transition hover:border-[#059669]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-bold text-slate-900">{iv.fullName}</p>
+                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-extrabold text-[#059669]">
+                              {match.matchPercentage}% match
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-slate-600">
+                            Floor {room ? room.floor : iv.floor}, Cabin{' '}
+                            {room ? room.cabin : iv.cabin} • {openSlots[0].startTime}–
+                            {openSlots[0].endTime}
+                          </p>
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {match.matchingSkills.map((s) => (
+                              <span
+                                key={s}
+                                className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-[#059669]"
+                              >
+                                ✓ {s}
+                              </span>
+                            ))}
+                            {match.missingSkills.map((s) => (
+                              <span
+                                key={s}
+                                className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-400 ring-1 ring-[#E5E7EB]"
+                              >
+                                {s}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={!room || !activeStructure}
+                          onClick={async () => {
+                            await handleQuickAssign({
+                              candidate: holdCandidate,
+                              interviewer: iv,
+                              slot: openSlots[0],
+                              room,
+                              matchPercentage: match.matchPercentage,
+                            });
+                            setHoldCandidate(null);
+                          }}
+                          className="btn-success !px-3.5 !py-2 text-xs"
+                        >
+                          Assign &amp; Route
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Candidate Multi-Round Timeline Modal */}
       <Modal
         open={Boolean(historyData)}
         title={`Timeline — ${historyData?.candidate?.fullName || ''}`}
         subtitle={historyData?.candidate?.email}
         maxWidth="max-w-2xl"
-        onClose={() => {
-          setHistoryData(null);
-          setAiSummary(null);
-        }}
+        onClose={() => setHistoryData(null)}
       >
         {historyData && (
           <div className="space-y-5">
             <CandidateLinks links={historyData.candidate.links} />
-
-            {aiSummary && (
-              <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 text-xs font-bold text-indigo-900">
-                    <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
-                    Feedback Summarizer
-                  </span>
-                  <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-                    {aiSummary.mode}
-                  </span>
-                </div>
-                <p className="mt-1.5 text-sm font-semibold text-slate-900">{aiSummary.headline}</p>
-                <p className="mt-1 text-xs text-slate-700">{aiSummary.recommendation}</p>
-              </div>
-            )}
-
             <FeedbackTimeline
               interviews={historyData.interviews}
               roundLogs={historyData.roundLogs}
@@ -728,6 +1318,20 @@ export default function HrDashboard() {
               onChange={(e) => setNewRoom({ ...newRoom, cabin: e.target.value })}
               required
             />
+            <select
+              className="input-field col-span-2"
+              value={newRoom.roomType}
+              onChange={(e) =>
+                setNewRoom({
+                  ...newRoom,
+                  roomType: e.target.value,
+                  capacity: e.target.value === 'CONFERENCE_ROOM' ? 6 : 2,
+                })
+              }
+            >
+              <option value="CABIN">Solo Cabin (CABIN)</option>
+              <option value="CONFERENCE_ROOM">Conference Room (CONFERENCE_ROOM — Multi-Panel)</option>
+            </select>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button

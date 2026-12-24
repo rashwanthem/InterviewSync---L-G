@@ -2,8 +2,24 @@ const mongoose = require('mongoose');
 const env = require('./env');
 
 let supportsTransactions = false;
-let memoryServer = null;
-let usingInMemoryDb = false;
+let listenersAttached = false;
+
+function attachConnectionListeners() {
+  if (listenersAttached) return;
+  listenersAttached = true;
+
+  mongoose.connection.on('connected', () => {
+    console.log('[db] Mongoose connection established');
+  });
+
+  mongoose.connection.on('error', (err) => {
+    console.error('[db] Mongoose connection error:', err.message);
+  });
+
+  mongoose.connection.on('disconnected', () => {
+    console.warn('[db] Mongoose disconnected');
+  });
+}
 
 async function detectTransactionSupport() {
   try {
@@ -16,64 +32,46 @@ async function detectTransactionSupport() {
   return supportsTransactions;
 }
 
-async function startInMemoryMongo() {
-  const { MongoMemoryServer } = require('mongodb-memory-server');
-  memoryServer = await MongoMemoryServer.create();
-  usingInMemoryDb = true;
-  return memoryServer.getUri();
-}
-
+/**
+ * Connects to MongoDB with startup validation and fail-fast error handling.
+ * Never falls back silently to an in-memory mock database.
+ */
 async function connectDatabase() {
-  mongoose.set('strictQuery', true);
-
-  let targetUri = env.mongoUri;
-  if (env.useInMemoryDb) {
-    targetUri = await startInMemoryMongo();
+  if (!env.mongoUri || !/^mongodb(\+srv)?:\/\/.+/i.test(env.mongoUri)) {
+    throw new Error(
+      'Invalid or missing MONGODB_URI. Set a valid mongodb:// or mongodb+srv:// connection string in backend/.env.'
+    );
   }
 
+  attachConnectionListeners();
+  mongoose.set('strictQuery', true);
+
   try {
-    await mongoose.connect(targetUri, {
-      serverSelectionTimeoutMS: env.useInMemoryDb ? 10000 : 3000,
+    await mongoose.connect(env.mongoUri, {
+      serverSelectionTimeoutMS: 10000,
     });
   } catch (err) {
-    const isLocalDefault =
-      !env.useInMemoryDb &&
-      env.nodeEnv === 'development' &&
-      /^mongodb:\/\/(127\.0\.0\.1|localhost):27017/i.test(env.mongoUri);
-
-    if (!isLocalDefault) {
-      throw err;
-    }
-
-    console.warn(
-      '[db] Local MongoDB not reachable at 127.0.0.1:27017 — starting in-memory MongoDB for local dev...'
+    throw new Error(
+      `Failed to connect to MongoDB at startup (${err.message}). Verify MONGODB_URI in backend/.env and network/Atlas IP access.`
     );
-    targetUri = await startInMemoryMongo();
-    await mongoose.connect(targetUri);
   }
 
   await detectTransactionSupport();
   console.log(
-    `[db] Connected to ${usingInMemoryDb ? 'in-memory MongoDB (demo mode)' : 'MongoDB'} (${
+    `[db] Connected to MongoDB (${
       supportsTransactions ? 'transactions enabled' : 'standalone mode: atomic conditional locks active'
     })`
   );
-  return { usingInMemoryDb };
 }
 
 async function disconnectDatabase() {
   await mongoose.disconnect();
-  if (memoryServer) {
-    await memoryServer.stop();
-    memoryServer = null;
-    usingInMemoryDb = false;
-  }
 }
 
 /**
  * Runs an operation inside a MongoDB transaction when connected to a replica set
- * or mongos. On standalone MongoDB, runs with session = null so atomic conditional
- * findOneAndUpdate guards and compensating rollbacks remain in full effect.
+ * or mongos (e.g., MongoDB Atlas). On standalone MongoDB, runs with session = null
+ * so atomic conditional findOneAndUpdate guards and compensating rollbacks remain active.
  */
 async function runWithOptionalTransaction(operation) {
   if (!supportsTransactions) {
@@ -97,5 +95,4 @@ module.exports = {
   disconnectDatabase,
   runWithOptionalTransaction,
   hasTransactionSupport: () => supportsTransactions,
-  isUsingInMemoryDb: () => usingInMemoryDb,
 };

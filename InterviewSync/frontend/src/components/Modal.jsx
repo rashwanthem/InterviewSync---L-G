@@ -1,11 +1,18 @@
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 export default function Modal({ open, title, subtitle, onClose, children, maxWidth = 'max-w-lg' }) {
   if (!open) return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm">
-      <div className={`card w-full ${maxWidth} max-h-[90vh] overflow-y-auto p-6 shadow-xl`}>
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className={`animate-popup-in card w-full ${maxWidth} max-h-[90vh] overflow-y-auto p-6 shadow-2xl`}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="mb-4 flex items-start justify-between gap-4">
           <div>
             <h3 className="text-lg font-bold text-slate-900">{title}</h3>
@@ -21,6 +28,7 @@ export default function Modal({ open, title, subtitle, onClose, children, maxWid
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

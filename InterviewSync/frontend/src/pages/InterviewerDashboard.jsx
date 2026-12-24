@@ -5,11 +5,13 @@ import {
   Plus,
   Play,
   AlertOctagon,
-  Sparkles,
   CheckCircle2,
   MapPin,
   Save,
   RefreshCw,
+  Users,
+  Trash2,
+  UserPlus,
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import StatusBadge from '../components/StatusBadge';
@@ -39,6 +41,8 @@ export default function InterviewerDashboard() {
 
   // Feedback modal
   const [evalTarget, setEvalTarget] = useState(null);
+  const [evalError, setEvalError] = useState('');
+  const [evalSubmitting, setEvalSubmitting] = useState(false);
   const [feedback, setFeedback] = useState({
     verdict: 'PASS',
     technicalScore: 4,
@@ -49,10 +53,30 @@ export default function InterviewerDashboard() {
     comments: '',
   });
 
-  // AI Question Generator modal
-  const [aiQuestions, setAiQuestions] = useState(null);
   const [emergencyModalOpen, setEmergencyModalOpen] = useState(false);
   const [emergencyReason, setEmergencyReason] = useState('Urgent production incident');
+  const [emergencyError, setEmergencyError] = useState('');
+
+  // Reject assignment modal
+  const [rejectTarget, setRejectTarget] = useState(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectError, setRejectError] = useState('');
+
+  // Conference rooms
+  const [conferenceRooms, setConferenceRooms] = useState([]);
+  const [allInterviewers, setAllInterviewers] = useState([]);
+  const [createRoomOpen, setCreateRoomOpen] = useState(false);
+  const [createRoomError, setCreateRoomError] = useState('');
+  const [roomForm, setRoomForm] = useState({
+    name: '',
+    code: '',
+    floor: 3,
+    cabin: '',
+    capacity: 6,
+    invitedInterviewerIds: [],
+  });
+  const [inviteChoice, setInviteChoice] = useState({});
+  const [deleteRoomTarget, setDeleteRoomTarget] = useState(null);
 
   const notify = (msg) => {
     setToast(msg);
@@ -62,8 +86,14 @@ export default function InterviewerDashboard() {
   const loadDashboard = useCallback(async () => {
     setError('');
     try {
-      const data = await apiRequest('/interviewers/me/dashboard');
+      const [data, roomsData, interviewersData] = await Promise.all([
+        apiRequest('/interviewers/me/dashboard'),
+        apiRequest('/rooms').catch(() => []),
+        apiRequest('/interviewers').catch(() => []),
+      ]);
       setDashboard(data);
+      setConferenceRooms(roomsData.filter((r) => r.roomType === 'CONFERENCE_ROOM'));
+      setAllInterviewers(interviewersData);
       setProfileForm({
         floor: data.profile.floor,
         cabin: data.profile.cabin,
@@ -139,6 +169,38 @@ export default function InterviewerDashboard() {
     });
   };
 
+  const handleAcceptAssignment = async (interviewId) => {
+    setError('');
+    try {
+      await apiRequest(`/interviewers/interviews/${interviewId}/accept`, { method: 'POST' });
+      notify('Assignment accepted. Floor and cabin routing are now visible to the candidate.');
+      loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleRejectAssignment = async (e) => {
+    e.preventDefault();
+    setRejectError('');
+    if (rejectReason.trim().length < 3) {
+      setRejectError('Please provide a brief rejection reason (at least 3 characters).');
+      return;
+    }
+    try {
+      await apiRequest(`/interviewers/interviews/${rejectTarget._id}/reject`, {
+        method: 'POST',
+        body: { reason: rejectReason.trim() },
+      });
+      setRejectTarget(null);
+      setRejectReason('');
+      notify('Assignment rejected. Candidate has been returned to the waiting queue.');
+      loadDashboard();
+    } catch (err) {
+      setRejectError(err.message);
+    }
+  };
+
   const handleStartRound = async (interviewId) => {
     try {
       await apiRequest(`/interviewers/interviews/${interviewId}/start`, { method: 'POST' });
@@ -151,17 +213,38 @@ export default function InterviewerDashboard() {
 
   const handleSubmitFeedback = async (e) => {
     e.preventDefault();
+    setEvalError('');
+
+    const trimmedComments = feedback.comments.trim();
+    if (trimmedComments.length < 5) {
+      setEvalError('Feedback comments must be at least 5 characters.');
+      return;
+    }
+
+    const tech = Number(feedback.technicalScore);
+    const comm = Number(feedback.communicationScore);
+    const ps = Number(feedback.problemSolvingScore);
+    if (
+      [tech, comm, ps].some((score) => !Number.isInteger(score) || score < 1 || score > 5)
+    ) {
+      setEvalError('All scores must be whole numbers between 1 and 5.');
+      return;
+    }
+
+    setEvalSubmitting(true);
     try {
       const result = await apiRequest(`/interviewers/interviews/${evalTarget._id}/feedback`, {
         method: 'POST',
         body: {
           ...feedback,
-          technicalScore: Number(feedback.technicalScore),
-          communicationScore: Number(feedback.communicationScore),
-          problemSolvingScore: Number(feedback.problemSolvingScore),
+          comments: trimmedComments,
+          technicalScore: tech,
+          communicationScore: comm,
+          problemSolvingScore: ps,
         },
       });
       setEvalTarget(null);
+      setEvalError('');
       notify(
         `Feedback submitted. Candidate moved to ${result.nextStatus}${
           result.nextStatus === 'WAITING' ? ` (${result.nextRound})` : ''
@@ -169,24 +252,104 @@ export default function InterviewerDashboard() {
       );
       loadDashboard();
     } catch (err) {
-      setError(err.message);
+      setEvalError(err.message);
+    } finally {
+      setEvalSubmitting(false);
     }
   };
 
-  const handleGenerateQuestions = async (candidateId) => {
+  const handleCreateConferenceRoom = async (e) => {
+    e.preventDefault();
+    setCreateRoomError('');
     try {
-      const data = await apiRequest(`/ai/project-questions/${candidateId}`);
-      setAiQuestions(data);
+      await apiRequest('/rooms/conference', {
+        method: 'POST',
+        body: {
+          ...roomForm,
+          floor: Number(roomForm.floor),
+          capacity: Number(roomForm.capacity),
+        },
+      });
+      setCreateRoomOpen(false);
+      setRoomForm({
+        name: '',
+        code: '',
+        floor: 3,
+        cabin: '',
+        capacity: 6,
+        invitedInterviewerIds: [],
+      });
+      notify('Conference room created and selected interviewers invited.');
+      loadDashboard();
+    } catch (err) {
+      setCreateRoomError(err.message);
+    }
+  };
+
+  const handleJoinConferenceRoom = async (roomId) => {
+    setError('');
+    try {
+      await apiRequest(`/rooms/${roomId}/join`, { method: 'POST' });
+      notify('Joined conference room.');
+      loadDashboard();
     } catch (err) {
       setError(err.message);
     }
   };
 
+  const handleInviteToRoom = async (roomId) => {
+    const interviewerId = inviteChoice[roomId];
+    if (!interviewerId) return;
+    setError('');
+    try {
+      await apiRequest(`/rooms/${roomId}/members`, {
+        method: 'POST',
+        body: { interviewerId },
+      });
+      setInviteChoice((prev) => ({ ...prev, [roomId]: '' }));
+      notify('Interviewer added to conference room.');
+      loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleDeleteConferenceRoom = async () => {
+    if (!deleteRoomTarget) return;
+    setError('');
+    try {
+      await apiRequest(`/rooms/${deleteRoomTarget._id}`, { method: 'DELETE' });
+      notify(`Deleted conference room "${deleteRoomTarget.name}".`);
+      setDeleteRoomTarget(null);
+      loadDashboard();
+    } catch (err) {
+      setError(err.message);
+      setDeleteRoomTarget(null);
+    }
+  };
+
+  const toggleInviteCheckbox = (interviewerId) => {
+    setRoomForm((prev) => {
+      const exists = prev.invitedInterviewerIds.includes(interviewerId);
+      return {
+        ...prev,
+        invitedInterviewerIds: exists
+          ? prev.invitedInterviewerIds.filter((id) => id !== interviewerId)
+          : [...prev.invitedInterviewerIds, interviewerId],
+      };
+    });
+  };
+
   const handleTriggerEmergency = async () => {
+    setEmergencyError('');
+    if (emergencyReason.trim().length < 3) {
+      setEmergencyError('Please provide a brief emergency reason (at least 3 characters).');
+      return;
+    }
     try {
       const result = await apiRequest('/interviewers/me/emergency', {
         method: 'POST',
-        body: { reason: emergencyReason },
+        body: { reason: emergencyReason.trim() },
       });
       setEmergencyModalOpen(false);
       notify(
@@ -194,7 +357,7 @@ export default function InterviewerDashboard() {
       );
       loadDashboard();
     } catch (err) {
-      setError(err.message);
+      setEmergencyError(err.message);
     }
   };
 
@@ -212,6 +375,17 @@ export default function InterviewerDashboard() {
       subtitle={`Floor ${dashboard?.profile.floor}, Cabin ${dashboard?.profile.cabin} • Manage slots, tech tags, and live evaluations.`}
       actions={
         <>
+          <button
+            type="button"
+            onClick={() => {
+              setCreateRoomError('');
+              setCreateRoomOpen(true);
+            }}
+            className="btn-primary"
+          >
+            <Plus className="h-4 w-4" />
+            Create Conference Room
+          </button>
           <button type="button" onClick={loadDashboard} className="btn-secondary">
             <RefreshCw className="h-4 w-4" />
             Refresh
@@ -262,8 +436,22 @@ export default function InterviewerDashboard() {
               />
             ) : (
               <div className="space-y-4">
-                {dashboard.activeInterviews.map((interview) => (
-                  <div key={interview._id} className="card p-5">
+                {dashboard.activeInterviews.map((interview) => {
+                  const myMember = (interview.panelMembers || []).find(
+                    (m) =>
+                      String(m.interviewerId?._id || m.interviewerId) ===
+                      String(dashboard.profile._id)
+                  );
+                  const isPending =
+                    myMember
+                      ? myMember.status === 'PENDING_INTERVIEWER_ACCEPTANCE'
+                      : interview.assignmentStatus === 'PENDING_INTERVIEWER_ACCEPTANCE';
+
+                  return (
+                  <div
+                    key={interview._id}
+                    className={`card p-5 ${isPending ? 'border-2 border-amber-300 bg-amber-50/30' : ''}`}
+                  >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -271,7 +459,10 @@ export default function InterviewerDashboard() {
                             {interview.candidateId?.fullName}
                           </h3>
                           <StatusBadge value={interview.round} />
-                          <StatusBadge value={interview.status} />
+                          <StatusBadge value={isPending ? 'PENDING_INTERVIEWER_ACCEPTANCE' : interview.status} />
+                          {interview.assignmentMode === 'PANEL_CONFERENCE' && (
+                            <StatusBadge value="PANEL_CONFERENCE" />
+                          )}
                           <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
                             {interview.matchScore}% match
                           </span>
@@ -284,44 +475,81 @@ export default function InterviewerDashboard() {
                       </div>
 
                       <div className="flex flex-wrap gap-2">
-                        {interview.status === 'SCHEDULED' && (
-                          <button
-                            type="button"
-                            onClick={() => handleStartRound(interview._id)}
-                            className="btn-secondary !py-1.5 text-xs"
-                          >
-                            <Play className="h-3.5 w-3.5" />
-                            Start Round
-                          </button>
+                        {isPending ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleAcceptAssignment(interview._id)}
+                              className="btn-success !py-1.5 text-xs"
+                            >
+                              Accept Assignment
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectTarget(interview);
+                                setRejectReason('');
+                                setRejectError('');
+                              }}
+                              className="btn-danger !py-1.5 text-xs"
+                            >
+                              Reject
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {interview.status === 'SCHEDULED' && (
+                              <button
+                                type="button"
+                                onClick={() => handleStartRound(interview._id)}
+                                className="btn-secondary !py-1.5 text-xs"
+                              >
+                                <Play className="h-3.5 w-3.5" />
+                                Start Round
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEvalTarget(interview);
+                                setFeedback({
+                                  verdict: 'PASS',
+                                  technicalScore: 4,
+                                  communicationScore: 4,
+                                  problemSolvingScore: 4,
+                                  strengths: '',
+                                  concerns: '',
+                                  comments: '',
+                                });
+                              }}
+                              className="btn-primary !py-1.5 text-xs"
+                            >
+                              Submit Evaluation
+                            </button>
+                          </>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handleGenerateQuestions(interview.candidateId._id)}
-                          className="btn-secondary !py-1.5 text-xs"
-                        >
-                          <Sparkles className="h-3.5 w-3.5 text-brand-600" />
-                          AI Questions
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEvalTarget(interview);
-                            setFeedback({
-                              verdict: 'PASS',
-                              technicalScore: 4,
-                              communicationScore: 4,
-                              problemSolvingScore: 4,
-                              strengths: '',
-                              concerns: '',
-                              comments: '',
-                            });
-                          }}
-                          className="btn-primary !py-1.5 text-xs"
-                        >
-                          Submit Evaluation
-                        </button>
                       </div>
                     </div>
+
+                    {interview.assignmentMode === 'PANEL_CONFERENCE' &&
+                      (interview.panelMembers || []).length > 0 && (
+                        <div className="mt-3 rounded-xl border border-violet-200 bg-violet-50/50 p-3">
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-violet-700">
+                            Conference Panel Roster
+                          </p>
+                          <div className="mt-1.5 flex flex-wrap gap-2">
+                            {interview.panelMembers.map((pm) => (
+                              <span
+                                key={pm.interviewerId?._id || pm.interviewerId}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-800"
+                              >
+                                {pm.interviewerId?.fullName || 'Panelist'}
+                                <StatusBadge value={pm.status} />
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                     <div className="mt-4 flex flex-wrap gap-1.5">
                       {(interview.candidateId?.primaryTechStack || []).map((skill) => (
@@ -338,7 +566,154 @@ export default function InterviewerDashboard() {
                       <CandidateLinks links={interview.candidateId?.links} />
                     </div>
                   </div>
-                ))}
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Collaborative Conference Rooms */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Conference Rooms</h3>
+                <p className="text-xs text-slate-500">
+                  Assemble multiple interviewers in one room. Any member can invite others or delete
+                  the room.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateRoomError('');
+                  setCreateRoomOpen(true);
+                }}
+                className="btn-secondary !px-3 !py-1.5 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Create Room
+              </button>
+            </div>
+
+            {conferenceRooms.length === 0 ? (
+              <EmptyState
+                icon={Users}
+                title="No conference rooms yet"
+                description="Create a conference room to assemble multiple interviewers for panel interviews."
+              />
+            ) : (
+              <div className="grid gap-4 md:grid-cols-2">
+                {conferenceRooms.map((room) => {
+                  const members = room.panelMembers || [];
+                  const isMember = members.some(
+                    (m) => String(m._id || m) === String(dashboard.profile._id)
+                  );
+                  const memberIds = new Set(members.map((m) => String(m._id || m)));
+                  const invitable = allInterviewers.filter(
+                    (iv) => !memberIds.has(String(iv._id))
+                  );
+
+                  return (
+                    <div
+                      key={room._id}
+                      className={`card animate-card-in card-interactive overflow-hidden border-2 ${
+                        isMember ? 'border-violet-300 bg-violet-50/25' : 'border-[#E5E7EB]'
+                      }`}
+                    >
+                      <div
+                        className={`h-1.5 w-full ${
+                          isMember ? 'bg-violet-600' : 'bg-slate-300'
+                        }`}
+                      />
+                      <div className="p-4">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <h4 className="text-sm font-bold text-slate-900">{room.name}</h4>
+                            <p className="text-xs text-slate-500">
+                              {room.code} • Floor {room.floor}, {room.cabin} • {members.length}/
+                              {room.capacity} joined
+                            </p>
+                          </div>
+                          <StatusBadge value={room.status} />
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {members.length === 0 ? (
+                            <span className="text-xs text-slate-400">No interviewers joined yet</span>
+                          ) : (
+                            members.map((m) => (
+                              <span
+                                key={m._id || m}
+                                className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-violet-800"
+                              >
+                                <Users className="h-3 w-3" />
+                                {m.fullName || 'Interviewer'}
+                              </span>
+                            ))
+                          )}
+                        </div>
+
+                        {!isMember ? (
+                          <button
+                            type="button"
+                            onClick={() => handleJoinConferenceRoom(room._id)}
+                            className="btn-primary mt-3 w-full !py-1.5 text-xs"
+                          >
+                            <UserPlus className="h-3.5 w-3.5" />
+                            Join Room
+                          </button>
+                        ) : (
+                          <div className="mt-3 space-y-2 border-t border-[#E5E7EB] pt-3">
+                            {invitable.length > 0 && (
+                              <div className="flex gap-1.5">
+                                <select
+                                  aria-label="Invite interviewer"
+                                  className="input-field !py-1 text-xs"
+                                  value={inviteChoice[room._id] || ''}
+                                  onChange={(e) =>
+                                    setInviteChoice((prev) => ({
+                                      ...prev,
+                                      [room._id]: e.target.value,
+                                    }))
+                                  }
+                                >
+                                  <option value="">Invite interviewer...</option>
+                                  {invitable.map((iv) => (
+                                    <option key={iv._id} value={iv._id}>
+                                      {iv.fullName} (F{iv.floor})
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={!inviteChoice[room._id]}
+                                  onClick={() => handleInviteToRoom(room._id)}
+                                  className="btn-success !px-3 !py-1 text-xs"
+                                >
+                                  Invite
+                                </button>
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              disabled={room.status === 'OCCUPIED'}
+                              onClick={() => setDeleteRoomTarget(room)}
+                              className="btn-danger w-full !py-1.5 text-xs"
+                              title={
+                                room.status === 'OCCUPIED'
+                                  ? 'Cannot delete while an interview is in progress'
+                                  : 'Delete this conference room'
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete Conference Room
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -532,9 +907,18 @@ export default function InterviewerDashboard() {
         open={Boolean(evalTarget)}
         title={`Evaluate ${evalTarget?.candidateId?.fullName || ''}`}
         subtitle={`Round: ${evalTarget?.round} • Floor ${evalTarget?.floor}, Cabin ${evalTarget?.cabin}`}
-        onClose={() => setEvalTarget(null)}
+        onClose={() => {
+          setEvalTarget(null);
+          setEvalError('');
+        }}
       >
-        <form onSubmit={handleSubmitFeedback} className="space-y-4">
+        <form onSubmit={handleSubmitFeedback} noValidate className="space-y-4">
+          {evalError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-[#DC2626]">
+              {evalError}
+            </div>
+          )}
+
           <div className="grid grid-cols-3 gap-3">
             {[
               { key: 'technicalScore', label: 'Technical (1-5)' },
@@ -591,49 +975,240 @@ export default function InterviewerDashboard() {
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Structured Comments *
-            </label>
+            <div className="mb-1 flex items-center justify-between">
+              <label className="block text-xs font-semibold text-slate-700">
+                Structured Comments *
+              </label>
+              <span
+                className={`text-[11px] font-medium ${
+                  feedback.comments.trim().length < 5 ? 'text-[#D97706]' : 'text-[#059669]'
+                }`}
+              >
+                {feedback.comments.trim().length} / 5 min chars
+              </span>
+            </div>
             <textarea
               rows={3}
-              className="input-field"
+              className={`input-field ${
+                evalError && feedback.comments.trim().length < 5
+                  ? 'border-[#DC2626] focus:border-[#DC2626] focus:ring-rose-200'
+                  : ''
+              }`}
               value={feedback.comments}
-              onChange={(e) => setFeedback({ ...feedback, comments: e.target.value })}
-              placeholder="Summarize evaluation evidence and recommendation..."
+              onChange={(e) => {
+                setFeedback({ ...feedback, comments: e.target.value });
+                if (evalError && e.target.value.trim().length >= 5) {
+                  setEvalError('');
+                }
+              }}
+              placeholder="Summarize evaluation evidence and recommendation (min 5 characters)..."
               required
             />
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setEvalTarget(null)} className="btn-secondary">
+            <button
+              type="button"
+              onClick={() => {
+                setEvalTarget(null);
+                setEvalError('');
+              }}
+              className="btn-secondary"
+            >
               Cancel
             </button>
-            <button type="submit" className="btn-primary">
-              Submit & Release Cabin
+            <button type="submit" disabled={evalSubmitting} className="btn-primary">
+              {evalSubmitting ? 'Submitting...' : 'Submit & Release Cabin'}
             </button>
           </div>
         </form>
       </Modal>
 
-      {/* AI Questions Stub Modal */}
+      {/* Reject Assignment Modal */}
       <Modal
-        open={Boolean(aiQuestions)}
-        title={`Suggested Questions — ${aiQuestions?.candidateName || ''}`}
-        subtitle={`Mode: ${aiQuestions?.mode} (${aiQuestions?.note})`}
-        onClose={() => setAiQuestions(null)}
+        open={Boolean(rejectTarget)}
+        title={`Reject Assignment — ${rejectTarget?.candidateId?.fullName || ''}`}
+        subtitle="Candidate routing will remain hidden and HR will be notified to re-route."
+        onClose={() => {
+          setRejectTarget(null);
+          setRejectError('');
+        }}
       >
-        <div className="space-y-3">
-          {(aiQuestions?.questions || []).map((item, idx) => (
-            <div key={idx} className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-              <div className="mb-1 flex items-center justify-between text-xs">
-                <span className="font-semibold text-brand-700">{item.category}</span>
-                <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
-                  {item.difficulty}
-                </span>
-              </div>
-              <p className="text-sm text-slate-800">{item.question}</p>
+        <form onSubmit={handleRejectAssignment} noValidate className="space-y-4">
+          {rejectError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-[#DC2626]">
+              {rejectError}
             </div>
-          ))}
+          )}
+          <textarea
+            rows={3}
+            className="input-field"
+            value={rejectReason}
+            onChange={(e) => {
+              setRejectReason(e.target.value);
+              if (rejectError) setRejectError('');
+            }}
+            placeholder="Reason for rejecting this assignment (min 3 characters)..."
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setRejectTarget(null);
+                setRejectError('');
+              }}
+              className="btn-secondary"
+            >
+              Cancel
+            </button>
+            <button type="submit" className="btn-danger">
+              Confirm Reject
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Create Conference Room Modal */}
+      <Modal
+        open={createRoomOpen}
+        title="Create Conference Room"
+        subtitle="You are automatically added as a member. Invite co-interviewers to assemble here."
+        onClose={() => {
+          setCreateRoomOpen(false);
+          setCreateRoomError('');
+        }}
+      >
+        <form onSubmit={handleCreateConferenceRoom} className="space-y-4">
+          {createRoomError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-[#DC2626]">
+              {createRoomError}
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Room Name</label>
+              <input
+                className="input-field"
+                placeholder="e.g., Panel Hub B"
+                value={roomForm.name}
+                onChange={(e) => setRoomForm({ ...roomForm, name: e.target.value })}
+                required
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Code</label>
+              <input
+                className="input-field"
+                placeholder="e.g., F3-CONF-B"
+                value={roomForm.code}
+                onChange={(e) => setRoomForm({ ...roomForm, code: e.target.value })}
+                required
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Floor</label>
+              <input
+                type="number"
+                min="1"
+                className="input-field"
+                value={roomForm.floor}
+                onChange={(e) => setRoomForm({ ...roomForm, floor: e.target.value })}
+                required
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Location / Label
+              </label>
+              <input
+                className="input-field"
+                placeholder="e.g., CONF-B"
+                value={roomForm.cabin}
+                onChange={(e) => setRoomForm({ ...roomForm, cabin: e.target.value })}
+                required
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              Capacity (interviewers)
+            </label>
+            <input
+              type="number"
+              min="2"
+              max="50"
+              className="input-field"
+              value={roomForm.capacity}
+              onChange={(e) => setRoomForm({ ...roomForm, capacity: e.target.value })}
+              required
+            />
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+              Invite Co-Interviewers (Optional)
+            </label>
+            <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-xl border border-[#E5E7EB] p-2.5">
+              {allInterviewers
+                .filter((iv) => String(iv._id) !== String(dashboard.profile._id))
+                .map((iv) => {
+                  const checked = roomForm.invitedInterviewerIds.includes(iv._id);
+                  return (
+                    <label
+                      key={iv._id}
+                      className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs hover:bg-slate-50"
+                    >
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleInviteCheckbox(iv._id)}
+                        />
+                        <span className="font-semibold text-slate-800">{iv.fullName}</span>
+                      </span>
+                      <span className="text-slate-400">
+                        Floor {iv.floor}, Cabin {iv.cabin}
+                      </span>
+                    </label>
+                  );
+                })}
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateRoomOpen(false)}
+              className="btn-secondary"
+            >
+              Cancel
+            </button>
+            <button type="submit" className="btn-success">
+              Create & Assemble
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Delete Conference Room Confirmation */}
+      <Modal
+        open={Boolean(deleteRoomTarget)}
+        title={`Delete ${deleteRoomTarget?.name || 'Conference Room'}?`}
+        subtitle="Any member interviewer can delete this conference room when no interview is in progress."
+        onClose={() => setDeleteRoomTarget(null)}
+      >
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={() => setDeleteRoomTarget(null)}
+            className="btn-secondary"
+          >
+            Cancel
+          </button>
+          <button type="button" onClick={handleDeleteConferenceRoom} className="btn-danger">
+            Confirm Delete
+          </button>
         </div>
       </Modal>
 
@@ -642,15 +1217,26 @@ export default function InterviewerDashboard() {
         open={emergencyModalOpen}
         title="Trigger Interviewer Emergency Cancel"
         subtitle="Cancels all remaining slots, frees active cabins, and auto-requeues affected candidates for HR re-routing."
-        onClose={() => setEmergencyModalOpen(false)}
+        onClose={() => {
+          setEmergencyModalOpen(false);
+          setEmergencyError('');
+        }}
       >
         <div className="space-y-4">
+          {emergencyError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-[#DC2626]">
+              {emergencyError}
+            </div>
+          )}
           <textarea
             rows={3}
             className="input-field"
             value={emergencyReason}
-            onChange={(e) => setEmergencyReason(e.target.value)}
-            placeholder="Brief reason for emergency unavailability"
+            onChange={(e) => {
+              setEmergencyReason(e.target.value);
+              if (emergencyError) setEmergencyError('');
+            }}
+            placeholder="Brief reason for emergency unavailability (min 3 characters)"
           />
           <div className="flex justify-end gap-2">
             <button

@@ -9,6 +9,9 @@ const {
   CANDIDATE_STATUS,
   INTERVIEW_STATUS,
   ROOM_STATUS,
+  ROOM_TYPES,
+  ASSIGNMENT_MODES,
+  ASSIGNMENT_STATUS,
   SLOT_STATUS,
   VERDICTS,
   DELAY_GRACE_MINUTES,
@@ -17,6 +20,7 @@ const {
 const { ConflictError, NotFoundError, ValidationError } = require('../utils/errors');
 const { calculateSkillOverlap } = require('../utils/skills');
 const { recomputeQueuePositions } = require('./candidateService');
+const { getActiveStructure, getNextRoundFromStructure } = require('./structureService');
 
 function sessionOpts(session) {
   return session ? { session, new: true } : { new: true };
@@ -74,6 +78,13 @@ async function releaseResources({ roomId, interviewerId, slotId, releaseSlotTo =
  * compensating rollback when running on standalone MongoDB).
  */
 async function approveMatch({ candidateId, interviewerId, slotId, roomId, approvedBy }) {
+  const activeStructure = await getActiveStructure();
+  if (!activeStructure) {
+    throw new ConflictError(
+      'Cannot schedule interviews until an Admin creates and activates an Interview Structure.'
+    );
+  }
+
   return runWithOptionalTransaction(async (session) => {
     const acquired = {
       candidate: false,
@@ -162,6 +173,17 @@ async function approveMatch({ candidateId, interviewerId, slotId, roomId, approv
         roomId: room._id,
         round: candidate.currentRound,
         status: INTERVIEW_STATUS.SCHEDULED,
+        assignmentMode:
+          room.roomType === ROOM_TYPES.CONFERENCE_ROOM
+            ? ASSIGNMENT_MODES.PANEL_CONFERENCE
+            : ASSIGNMENT_MODES.SOLO,
+        assignmentStatus: ASSIGNMENT_STATUS.PENDING_INTERVIEWER_ACCEPTANCE,
+        panelMembers: [
+          {
+            interviewerId: interviewer._id,
+            status: ASSIGNMENT_STATUS.PENDING_INTERVIEWER_ACCEPTANCE,
+          },
+        ],
         floor: room.floor,
         cabin: room.cabin,
         matchScore: overlap.matchPercentage,
@@ -319,6 +341,7 @@ async function submitFeedback(interviewId, feedbackPayload, actor) {
         roomId: interview.roomId,
         interviewerId: interview.interviewerId,
         slotId: interview.slotId,
+        releaseSlotTo: SLOT_STATUS.UNLOCKED,
       },
       session
     );
@@ -329,7 +352,10 @@ async function submitFeedback(interviewId, feedbackPayload, actor) {
     let logSummary = '';
 
     if (verdict === VERDICTS.PASS || verdict === VERDICTS.SELECT) {
-      const upcomingRound = getNextRound(interview.round);
+      const activeStructure = await getActiveStructure();
+      const upcomingRound = activeStructure
+        ? getNextRoundFromStructure(activeStructure, interview.round)
+        : getNextRound(interview.round);
       if (upcomingRound) {
         nextRound = upcomingRound;
         nextStatus = CANDIDATE_STATUS.WAITING;
@@ -421,6 +447,7 @@ async function markNoShow(interviewId, reason, actor) {
         roomId: interview.roomId,
         interviewerId: interview.interviewerId,
         slotId: interview.slotId,
+        releaseSlotTo: SLOT_STATUS.UNLOCKED,
       },
       session
     );
@@ -487,6 +514,7 @@ async function markDelayed(interviewId, reason, actor) {
         roomId: interview.roomId,
         interviewerId: interview.interviewerId,
         slotId: interview.slotId,
+        releaseSlotTo: SLOT_STATUS.UNLOCKED,
       },
       session
     );
@@ -636,9 +664,184 @@ async function listInterviews(filters = {}) {
   return Interview.find(query)
     .populate('candidateId', 'fullName email phone primaryTechStack secondaryTechStack links currentRound status isDuplicateFlag')
     .populate('interviewerId', 'fullName email floor cabin preferredStacks')
-    .populate('roomId', 'name code floor cabin status')
+    .populate('roomId', 'name code floor cabin roomType status')
     .populate('slotId', 'label startTime endTime status')
+    .populate('panelMembers.interviewerId', 'fullName email floor cabin')
     .sort({ updatedAt: -1 })
+    .lean();
+}
+
+async function acceptAssignment(interviewId, actorUser) {
+  const interviewer = await InterviewerProfile.findOne({ userId: actorUser._id }).lean();
+  if (!interviewer) {
+    throw new NotFoundError('Interviewer profile not found');
+  }
+
+  const interview = await Interview.findById(interviewId);
+  if (!interview || ![INTERVIEW_STATUS.SCHEDULED, INTERVIEW_STATUS.IN_PROGRESS].includes(interview.status)) {
+    throw new ConflictError('Interview assignment is no longer active.');
+  }
+
+  const isPrimary = String(interview.interviewerId) === String(interviewer._id);
+  const member = (interview.panelMembers || []).find(
+    (m) => String(m.interviewerId) === String(interviewer._id)
+  );
+  if (!isPrimary && !member) {
+    throw new ConflictError('You are not assigned to this interview.');
+  }
+
+  if (member) {
+    member.status = ASSIGNMENT_STATUS.ACCEPTED;
+    member.respondedAt = new Date();
+  } else {
+    interview.panelMembers.push({
+      interviewerId: interviewer._id,
+      status: ASSIGNMENT_STATUS.ACCEPTED,
+      respondedAt: new Date(),
+    });
+  }
+
+  interview.assignmentStatus = ASSIGNMENT_STATUS.ACCEPTED;
+  await interview.save();
+
+  await createLog({
+    candidateId: interview.candidateId,
+    interviewId: interview._id,
+    round: interview.round,
+    eventType: 'ASSIGNMENT_ACCEPTED',
+    summary: `${interviewer.fullName} accepted the assignment. Routing details are now visible to candidate.`,
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+  });
+
+  return interview.toObject();
+}
+
+async function rejectAssignment(interviewId, reason, actorUser) {
+  return runWithOptionalTransaction(async (session) => {
+    const interviewer = await InterviewerProfile.findOne({ userId: actorUser._id })
+      .session(session || null)
+      .lean();
+    if (!interviewer) {
+      throw new NotFoundError('Interviewer profile not found');
+    }
+
+    const interview = await Interview.findById(interviewId).session(session || null);
+    if (!interview || ![INTERVIEW_STATUS.SCHEDULED, INTERVIEW_STATUS.IN_PROGRESS].includes(interview.status)) {
+      throw new ConflictError('Interview assignment is no longer active.');
+    }
+
+    const isPrimary = String(interview.interviewerId) === String(interviewer._id);
+    const member = (interview.panelMembers || []).find(
+      (m) => String(m.interviewerId) === String(interviewer._id)
+    );
+    if (!isPrimary && !member) {
+      throw new ConflictError('You are not assigned to this interview.');
+    }
+
+    if (member) {
+      member.status = ASSIGNMENT_STATUS.REJECTED;
+      member.rejectionReason = reason;
+      member.respondedAt = new Date();
+    }
+
+    const othersRemaining = (interview.panelMembers || []).some(
+      (m) =>
+        String(m.interviewerId) !== String(interviewer._id) &&
+        m.status !== ASSIGNMENT_STATUS.REJECTED
+    );
+
+    if (!othersRemaining) {
+      interview.status = INTERVIEW_STATUS.CANCELLED_EMERGENCY;
+      interview.assignmentStatus = ASSIGNMENT_STATUS.REJECTED;
+      interview.rejectionReason = reason;
+      interview.endedAt = new Date();
+      interview.cancellationReason = `Rejected by ${interviewer.fullName}: ${reason}`;
+      await interview.save(session ? { session } : undefined);
+
+      await releaseResources(
+        {
+          roomId: interview.roomId,
+          interviewerId: interview.interviewerId,
+          slotId: interview.slotId,
+          releaseSlotTo: SLOT_STATUS.UNLOCKED,
+        },
+        session
+      );
+
+      await CandidateProfile.findByIdAndUpdate(
+        interview.candidateId,
+        {
+          $set: {
+            status: CANDIDATE_STATUS.WAITING,
+            queueEnteredAt: new Date(),
+            assignedInterviewId: null,
+            assignedRoomId: null,
+            assignedFloor: null,
+            assignedCabin: '',
+          },
+        },
+        session ? { session } : undefined
+      );
+    } else {
+      await interview.save(session ? { session } : undefined);
+    }
+
+    await createLog(
+      {
+        candidateId: interview.candidateId,
+        interviewId: interview._id,
+        round: interview.round,
+        eventType: 'ASSIGNMENT_REJECTED',
+        summary: `${interviewer.fullName} rejected assignment. Reason: ${reason}`,
+        actorName: actorUser.name,
+        actorRole: actorUser.role,
+      },
+      session
+    );
+
+    await recomputeQueuePositions(session);
+    return interview.toObject();
+  });
+}
+
+async function addPanelMember(interviewId, interviewerId, actorUser) {
+  const interview = await Interview.findById(interviewId);
+  if (!interview || ![INTERVIEW_STATUS.SCHEDULED, INTERVIEW_STATUS.IN_PROGRESS].includes(interview.status)) {
+    throw new ConflictError('Can only add panel members to an active or scheduled interview.');
+  }
+
+  const coInterviewer = await InterviewerProfile.findById(interviewerId).lean();
+  if (!coInterviewer) {
+    throw new NotFoundError('Interviewer not found');
+  }
+
+  const alreadyMember = (interview.panelMembers || []).some(
+    (m) => String(m.interviewerId) === String(coInterviewer._id)
+  );
+  if (alreadyMember) {
+    throw new ConflictError(`${coInterviewer.fullName} is already on this interview panel.`);
+  }
+
+  interview.assignmentMode = ASSIGNMENT_MODES.PANEL_CONFERENCE;
+  interview.panelMembers.push({
+    interviewerId: coInterviewer._id,
+    status: ASSIGNMENT_STATUS.PENDING_INTERVIEWER_ACCEPTANCE,
+  });
+  await interview.save();
+
+  await createLog({
+    candidateId: interview.candidateId,
+    interviewId: interview._id,
+    round: interview.round,
+    eventType: 'PANEL_MEMBER_ADDED',
+    summary: `Added ${coInterviewer.fullName} to conference panel.`,
+    actorName: actorUser.name,
+    actorRole: actorUser.role,
+  });
+
+  return Interview.findById(interview._id)
+    .populate('panelMembers.interviewerId', 'fullName email floor cabin')
     .lean();
 }
 
@@ -652,4 +855,7 @@ module.exports = {
   requeueCandidate,
   listInterviews,
   releaseResources,
+  acceptAssignment,
+  rejectAssignment,
+  addPanelMember,
 };

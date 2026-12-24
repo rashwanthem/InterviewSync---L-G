@@ -2,6 +2,8 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import ProtectedRoute, { getHomePathForRole } from './components/ProtectedRoute';
 import LoginPage from './pages/LoginPage';
+import ForcePasswordChangePage from './pages/ForcePasswordChangePage';
+import AdminDashboard from './pages/AdminDashboard';
 import CandidateDashboard from './pages/CandidateDashboard';
 import InterviewerDashboard from './pages/InterviewerDashboard';
 import HrDashboard from './pages/HrDashboard';
@@ -11,6 +13,7 @@ function HomeRedirect() {
   const { user, loading } = useAuth();
   if (loading) return null;
   if (!user) return <Navigate to="/login" replace />;
+  if (user.mustChangePassword) return <Navigate to="/change-password" replace />;
   return <Navigate to={getHomePathForRole(user.role)} replace />;
 }
 
@@ -21,7 +24,23 @@ export default function App() {
         <Routes>
           <Route path="/" element={<HomeRedirect />} />
           <Route path="/login" element={<LoginPage />} />
-          <Route path="/lobby" element={<LobbyDisplayPage />} />
+          <Route path="/change-password" element={<ForcePasswordChangePage />} />
+          <Route
+            path="/lobby"
+            element={
+              <ProtectedRoute allowedRoles={['ADMIN', 'HR', 'INTERVIEWER']}>
+                <LobbyDisplayPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute allowedRoles={['ADMIN']}>
+                <AdminDashboard />
+              </ProtectedRoute>
+            }
+          />
           <Route
             path="/candidate"
             element={

@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { ROLES } = require('../constants/domain');
+const { ROLES, USER_STATUS } = require('../constants/domain');
 
 const userSchema = new mongoose.Schema(
   {
@@ -19,9 +19,21 @@ const userSchema = new mongoose.Schema(
       index: true,
     },
     phone: { type: String, default: '', trim: true },
+    status: {
+      type: String,
+      enum: Object.values(USER_STATUS),
+      default: USER_STATUS.ACTIVE,
+      index: true,
+    },
+    mustChangePassword: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true }
 );
+
+userSchema.pre('save', function syncActiveStatus(next) {
+  this.isActive = this.status === USER_STATUS.ACTIVE;
+  next();
+});
 
 module.exports = mongoose.model('User', userSchema);

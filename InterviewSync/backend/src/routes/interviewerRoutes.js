@@ -1,6 +1,7 @@
 const express = require('express');
 const asyncHandler = require('../utils/asyncHandler');
 const validate = require('../middleware/validate');
+const validateObjectId = require('../middleware/validateObjectId');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { ROLES } = require('../constants/domain');
 const {
@@ -9,6 +10,7 @@ const {
   toggleSlotSchema,
   emergencySchema,
   submitFeedbackSchema,
+  rejectAssignmentSchema,
 } = require('../validators/schemas');
 const {
   getInterviewerDashboard,
@@ -19,7 +21,12 @@ const {
   triggerEmergencyCancel,
   resolveEmergency,
 } = require('../services/interviewerService');
-const { startInterviewRound, submitFeedback } = require('../services/bookingService');
+const {
+  startInterviewRound,
+  submitFeedback,
+  acceptAssignment,
+  rejectAssignment,
+} = require('../services/bookingService');
 const InterviewerProfile = require('../models/InterviewerProfile');
 const { NotFoundError } = require('../utils/errors');
 
@@ -61,6 +68,7 @@ router.patch(
   '/me/slots/:slotId',
   requireAuth,
   requireRole(ROLES.INTERVIEWER),
+  validateObjectId('slotId'),
   validate(toggleSlotSchema),
   asyncHandler(async (req, res) => {
     const data = await toggleSlotLock(req.user._id, req.params.slotId, req.body.lock);
@@ -87,6 +95,7 @@ router.post(
   '/:interviewerId/emergency',
   requireAuth,
   requireRole(ROLES.HR),
+  validateObjectId('interviewerId'),
   validate(emergencySchema),
   asyncHandler(async (req, res) => {
     const data = await triggerEmergencyCancel(req.params.interviewerId, req.body.reason, req.user);
@@ -98,8 +107,32 @@ router.post(
   '/:interviewerId/emergency/resolve',
   requireAuth,
   requireRole(ROLES.HR, ROLES.INTERVIEWER),
+  validateObjectId('interviewerId'),
   asyncHandler(async (req, res) => {
     const data = await resolveEmergency(req.params.interviewerId);
+    res.json({ success: true, data });
+  })
+);
+
+router.post(
+  '/interviews/:interviewId/accept',
+  requireAuth,
+  requireRole(ROLES.INTERVIEWER),
+  validateObjectId('interviewId'),
+  asyncHandler(async (req, res) => {
+    const data = await acceptAssignment(req.params.interviewId, req.user);
+    res.json({ success: true, data });
+  })
+);
+
+router.post(
+  '/interviews/:interviewId/reject',
+  requireAuth,
+  requireRole(ROLES.INTERVIEWER),
+  validateObjectId('interviewId'),
+  validate(rejectAssignmentSchema),
+  asyncHandler(async (req, res) => {
+    const data = await rejectAssignment(req.params.interviewId, req.body.reason, req.user);
     res.json({ success: true, data });
   })
 );
@@ -108,6 +141,7 @@ router.post(
   '/interviews/:interviewId/start',
   requireAuth,
   requireRole(ROLES.INTERVIEWER, ROLES.HR),
+  validateObjectId('interviewId'),
   asyncHandler(async (req, res) => {
     const data = await startInterviewRound(req.params.interviewId, req.user);
     res.json({ success: true, data });
@@ -118,6 +152,7 @@ router.post(
   '/interviews/:interviewId/feedback',
   requireAuth,
   requireRole(ROLES.INTERVIEWER),
+  validateObjectId('interviewId'),
   validate(submitFeedbackSchema),
   asyncHandler(async (req, res) => {
     const data = await submitFeedback(req.params.interviewId, req.body, req.user);
@@ -128,7 +163,7 @@ router.post(
 router.get(
   '/',
   requireAuth,
-  requireRole(ROLES.HR),
+  requireRole(ROLES.HR, ROLES.ADMIN, ROLES.INTERVIEWER),
   asyncHandler(async (_req, res) => {
     const data = await listInterviewers();
     res.json({ success: true, data });

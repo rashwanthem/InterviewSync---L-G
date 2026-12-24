@@ -6,10 +6,13 @@ const InterviewerProfile = require('../models/InterviewerProfile');
 const AvailabilitySlot = require('../models/AvailabilitySlot');
 const Room = require('../models/Room');
 const Interview = require('../models/Interview');
+const InterviewStructure = require('../models/InterviewStructure');
 const RoundLog = require('../models/RoundLog');
 const {
   ROLES,
+  USER_STATUS,
   ROUNDS,
+  ROUND_TYPES,
   CANDIDATE_STATUS,
   INTERVIEW_STATUS,
   ROOM_STATUS,
@@ -18,12 +21,40 @@ const {
 } = require('../constants/domain');
 const { refreshDuplicateFlags, recomputeQueuePositions } = require('../services/candidateService');
 
-const DEMO_PASSWORD = 'Password@123';
+const SHARED_PASSWORD = 'Test@1234';
 
-async function clearCollections() {
+const DEMO_USERS = {
+  ADMIN: {
+    email: 'admin_1@yopmail.com',
+    password: SHARED_PASSWORD,
+    name: 'admin_1',
+    phone: '+91 98450 00001',
+  },
+  HR: {
+    email: 'hr_1@yopmail.com',
+    password: SHARED_PASSWORD,
+    name: 'hr_1',
+    phone: '+91 98450 10001',
+  },
+  INTERVIEWER: {
+    email: 'interviewer_1@yopmail.com',
+    password: SHARED_PASSWORD,
+    name: 'interviewer_1',
+    phone: '+91 98450 20001',
+  },
+  CANDIDATE: {
+    email: 'candidate_1@yopmail.com',
+    password: SHARED_PASSWORD,
+    name: 'candidate_1',
+    phone: '+91 90001 11223',
+  },
+};
+
+async function clearAllData() {
   await Promise.all([
     RoundLog.deleteMany({}),
     Interview.deleteMany({}),
+    InterviewStructure.deleteMany({}),
     AvailabilitySlot.deleteMany({}),
     Room.deleteMany({}),
     CandidateProfile.deleteMany({}),
@@ -32,169 +63,288 @@ async function clearCollections() {
   ]);
 }
 
-async function seedDatabase({ manageConnection = true } = {}) {
+async function upsertUser({ name, email, password, role, phone = '' }) {
+  const normalizedEmail = email.toLowerCase();
+  const passwordHash = await bcrypt.hash(password, 10);
+
+  return User.findOneAndUpdate(
+    { email: normalizedEmail },
+    {
+      $setOnInsert: { email: normalizedEmail },
+      $set: {
+        name,
+        passwordHash,
+        role,
+        phone,
+        status: USER_STATUS.ACTIVE,
+        isActive: true,
+      },
+    },
+    { upsert: true, new: true }
+  );
+}
+
+async function upsertRoom(data) {
+  return Room.findOneAndUpdate(
+    { code: data.code },
+    { $setOnInsert: data },
+    { upsert: true, new: true }
+  );
+}
+
+async function upsertSlot({ interviewerId, startTime, endTime, label, status }) {
+  return AvailabilitySlot.findOneAndUpdate(
+    { interviewerId, startTime, endTime },
+    { $setOnInsert: { interviewerId, startTime, endTime, label, status, lockedAt: new Date() } },
+    { upsert: true, new: true }
+  );
+}
+
+async function seedDatabase({ manageConnection = true, reset = false } = {}) {
   if (manageConnection) {
     await connectDatabase();
   }
-  await clearCollections();
 
-  const passwordHash = await bcrypt.hash(DEMO_PASSWORD, 10);
+  if (reset) {
+    await clearAllData();
+    console.log('[seed] Cleared all previous records.');
+  }
 
-  // 1. HR Coordinator
-  const hrUser = await User.create({
-    name: 'Meera Nair',
-    email: 'hr@interviewsync.demo',
-    passwordHash,
-    role: ROLES.HR,
-    phone: '+91 98450 10001',
+  // 1. Primary 4 Demo Users
+  const adminUser = await upsertUser({ ...DEMO_USERS.ADMIN, role: ROLES.ADMIN });
+  const hrUser = await upsertUser({ ...DEMO_USERS.HR, role: ROLES.HR });
+  const primaryInterviewerUser = await upsertUser({
+    ...DEMO_USERS.INTERVIEWER,
+    role: ROLES.INTERVIEWER,
+  });
+  const primaryCandidateUser = await upsertUser({
+    ...DEMO_USERS.CANDIDATE,
+    role: ROLES.CANDIDATE,
   });
 
-  // 2. Rooms across Floors 2, 3, and 4 (including one in MAINTENANCE)
-  const rooms = await Room.insertMany([
-    { name: 'Cabin 201', code: 'F2-201', floor: 2, cabin: '201', capacity: 2, status: ROOM_STATUS.AVAILABLE },
-    { name: 'Cabin 204', code: 'F2-204', floor: 2, cabin: '204', capacity: 2, status: ROOM_STATUS.AVAILABLE },
-    { name: 'Cabin 301', code: 'F3-301', floor: 3, cabin: '301', capacity: 3, status: ROOM_STATUS.AVAILABLE },
-    { name: 'Cabin 302', code: 'F3-302', floor: 3, cabin: '302', capacity: 2, status: ROOM_STATUS.OCCUPIED },
+  // 2. Active default interview structure
+  const existingStructure = await InterviewStructure.findOne({ isActive: true });
+  if (!existingStructure) {
+    await InterviewStructure.create({
+      name: 'Standard On-Site Drive',
+      description: 'Two technical rounds followed by a general HR round.',
+      rounds: [
+        { code: ROUNDS.TECH_1, name: 'Technical Round 1', type: ROUND_TYPES.TECH, order: 1 },
+        { code: ROUNDS.TECH_2, name: 'Technical Round 2', type: ROUND_TYPES.TECH, order: 2 },
+        { code: ROUNDS.GENERAL_HR, name: 'General HR Round', type: ROUND_TYPES.HR, order: 3 },
+      ],
+      isActive: true,
+      isLocked: true,
+      createdBy: adminUser._id,
+      activatedAt: new Date(),
+    });
+  }
+
+  // 3. Rooms across Floors 2, 3, and 4 (Cabin + Conference Room + Maintenance)
+  const roomDefs = [
+    { name: 'Cabin 201', code: 'F2-201', floor: 2, cabin: '201', capacity: 2, roomType: 'CABIN', status: ROOM_STATUS.AVAILABLE },
+    { name: 'Cabin 204', code: 'F2-204', floor: 2, cabin: '204', capacity: 2, roomType: 'CABIN', status: ROOM_STATUS.AVAILABLE },
+    { name: 'Cabin 301', code: 'F3-301', floor: 3, cabin: '301', capacity: 3, roomType: 'CABIN', status: ROOM_STATUS.AVAILABLE },
+    { name: 'Cabin 302', code: 'F3-302', floor: 3, cabin: '302', capacity: 2, roomType: 'CABIN', status: ROOM_STATUS.AVAILABLE },
     {
       name: 'Cabin 305',
       code: 'F3-305',
       floor: 3,
       cabin: '305',
       capacity: 2,
+      roomType: 'CABIN',
       status: ROOM_STATUS.MAINTENANCE,
       maintenanceReason: 'Display HDMI and AC maintenance',
     },
-    { name: 'Cabin 401', code: 'F4-401', floor: 4, cabin: '401', capacity: 4, status: ROOM_STATUS.AVAILABLE },
-    { name: 'Cabin 403', code: 'F4-403', floor: 4, cabin: '403', capacity: 2, status: ROOM_STATUS.OCCUPIED },
-  ]);
+    { name: 'Cabin 401', code: 'F4-401', floor: 4, cabin: '401', capacity: 4, roomType: 'CABIN', status: ROOM_STATUS.AVAILABLE },
+    { name: 'Cabin 403', code: 'F4-403', floor: 4, cabin: '403', capacity: 2, roomType: 'CABIN', status: ROOM_STATUS.AVAILABLE },
+    { name: 'Conference Room A', code: 'F4-CONF-A', floor: 4, cabin: 'CONF-A', capacity: 6, roomType: 'CONFERENCE_ROOM', status: ROOM_STATUS.AVAILABLE },
+  ];
 
-  const roomByCode = Object.fromEntries(rooms.map((room) => [room.code, room]));
+  const roomByCode = {};
+  for (const def of roomDefs) {
+    roomByCode[def.code] = await upsertRoom(def);
+  }
 
-  // 3. Interviewers
-  const interviewerSeed = [
+  // 4. Interviewers (interviewer_1 ... interviewer_6)
+  const interviewerProfiles = [];
+
+  const int1 = await InterviewerProfile.findOneAndUpdate(
+    { userId: primaryInterviewerUser._id },
     {
-      name: 'Arjun Verma',
-      email: 'arjun.interviewer@interviewsync.demo',
-      floor: 3,
-      cabin: '301',
-      preferredStacks: ['React', 'Node.js', 'MongoDB', 'Express', 'System Design'],
-      eligibleRounds: [ROUNDS.TECH_1, ROUNDS.TECH_2],
-      defaultRoomId: roomByCode['F3-301']._id,
-      isCurrentlyFree: true,
+      $setOnInsert: {
+        userId: primaryInterviewerUser._id,
+        fullName: 'interviewer_1',
+        email: DEMO_USERS.INTERVIEWER.email,
+        floor: 3,
+        cabin: '301',
+        preferredStacks: ['React', 'Node.js', 'MongoDB', 'Express', 'System Design'],
+        eligibleRounds: [ROUNDS.TECH_1, ROUNDS.TECH_2, ROUNDS.GENERAL_HR],
+        defaultRoomId: roomByCode['F3-301']._id,
+        isCurrentlyFree: true,
+        emergencyMode: false,
+      },
     },
+    { upsert: true, new: true }
+  );
+  interviewerProfiles.push(int1);
+
+  const extraInterviewers = [
     {
-      name: 'Priya Menon',
-      email: 'priya.interviewer@interviewsync.demo',
+      name: 'interviewer_2',
+      email: 'interviewer_2@yopmail.com',
       floor: 3,
       cabin: '302',
       preferredStacks: ['Python', 'Django', 'PostgreSQL', 'AWS', 'REST API'],
       eligibleRounds: [ROUNDS.TECH_1, ROUNDS.TECH_2],
-      defaultRoomId: roomByCode['F3-302']._id,
-      isCurrentlyFree: false,
+      roomCode: 'F3-302',
+      isCurrentlyFree: true,
+      emergencyMode: false,
     },
     {
-      name: 'Rohan Kulkarni',
-      email: 'rohan.interviewer@interviewsync.demo',
+      name: 'interviewer_3',
+      email: 'interviewer_3@yopmail.com',
       floor: 2,
       cabin: '201',
       preferredStacks: ['Java', 'Spring Boot', 'Microservices', 'SQL', 'Docker'],
       eligibleRounds: [ROUNDS.TECH_1, ROUNDS.TECH_2],
-      defaultRoomId: roomByCode['F2-201']._id,
+      roomCode: 'F2-201',
       isCurrentlyFree: true,
+      emergencyMode: false,
     },
     {
-      name: 'Ananya Rao',
-      email: 'ananya.interviewer@interviewsync.demo',
+      name: 'interviewer_4',
+      email: 'interviewer_4@yopmail.com',
       floor: 4,
       cabin: '401',
-      preferredStacks: ['System Design', 'Culture Fit', 'Communication', 'React', 'Leadership'],
+      preferredStacks: ['System Design', 'Leadership', 'Communication', 'React'],
       eligibleRounds: [ROUNDS.TECH_2, ROUNDS.GENERAL_HR],
-      defaultRoomId: roomByCode['F4-401']._id,
+      roomCode: 'F4-401',
       isCurrentlyFree: true,
+      emergencyMode: false,
     },
     {
-      name: 'Vikram Deshmukh',
-      email: 'vikram.interviewer@interviewsync.demo',
+      name: 'interviewer_5',
+      email: 'interviewer_5@yopmail.com',
       floor: 4,
       cabin: '403',
       preferredStacks: ['React', 'TypeScript', 'Node.js', 'GraphQL'],
+      eligibleRounds: [ROUNDS.TECH_1, ROUNDS.TECH_2],
+      roomCode: 'F4-403',
+      isCurrentlyFree: true,
+      emergencyMode: false,
+    },
+    {
+      name: 'interviewer_6',
+      email: 'interviewer_6@yopmail.com',
+      floor: 2,
+      cabin: '204',
+      preferredStacks: ['Angular', 'Node.js', 'MongoDB'],
       eligibleRounds: [ROUNDS.TECH_1],
-      defaultRoomId: roomByCode['F4-403']._id,
-      isCurrentlyFree: false,
+      roomCode: 'F2-204',
+      isCurrentlyFree: true,
+      emergencyMode: true,
+      emergencyReason: 'Urgent production incident on payment service',
     },
   ];
 
-  const interviewers = [];
-  for (const data of interviewerSeed) {
-    const user = await User.create({
+  for (const data of extraInterviewers) {
+    const user = await upsertUser({
       name: data.name,
       email: data.email,
-      passwordHash,
+      password: SHARED_PASSWORD,
       role: ROLES.INTERVIEWER,
     });
-    const profile = await InterviewerProfile.create({
-      userId: user._id,
-      fullName: data.name,
-      email: data.email,
-      floor: data.floor,
-      cabin: data.cabin,
-      preferredStacks: data.preferredStacks,
-      eligibleRounds: data.eligibleRounds,
-      defaultRoomId: data.defaultRoomId,
-      isCurrentlyFree: data.isCurrentlyFree,
-    });
-    interviewers.push(profile);
+    const profile = await InterviewerProfile.findOneAndUpdate(
+      { userId: user._id },
+      {
+        $setOnInsert: {
+          userId: user._id,
+          fullName: data.name,
+          email: data.email,
+          floor: data.floor,
+          cabin: data.cabin,
+          preferredStacks: data.preferredStacks,
+          eligibleRounds: data.eligibleRounds,
+          defaultRoomId: roomByCode[data.roomCode]._id,
+          isCurrentlyFree: data.isCurrentlyFree,
+          emergencyMode: data.emergencyMode,
+          emergencyReason: data.emergencyReason || '',
+        },
+      },
+      { upsert: true, new: true }
+    );
+    interviewerProfiles.push(profile);
   }
 
-  // 4. Availability Slots
-  const slotDefs = [
-    { idx: 0, label: 'Morning Block A', startTime: '10:00', endTime: '11:30', status: SLOT_STATUS.LOCKED_AVAILABLE },
-    { idx: 0, label: 'Midday Block B', startTime: '11:45', endTime: '13:00', status: SLOT_STATUS.LOCKED_AVAILABLE },
-    { idx: 1, label: 'Morning Block A', startTime: '10:00', endTime: '11:00', status: SLOT_STATUS.BOOKED },
-    { idx: 1, label: 'Midday Block B', startTime: '11:30', endTime: '12:30', status: SLOT_STATUS.LOCKED_AVAILABLE },
-    { idx: 2, label: 'Morning Block A', startTime: '10:15', endTime: '11:45', status: SLOT_STATUS.LOCKED_AVAILABLE },
-    { idx: 2, label: 'Afternoon Block', startTime: '14:00', endTime: '15:30', status: SLOT_STATUS.UNLOCKED },
-    { idx: 3, label: 'HR Panel Window 1', startTime: '10:30', endTime: '12:00', status: SLOT_STATUS.LOCKED_AVAILABLE },
-    { idx: 3, label: 'HR Panel Window 2', startTime: '13:30', endTime: '15:00', status: SLOT_STATUS.LOCKED_AVAILABLE },
-    { idx: 4, label: 'Tech Screening A', startTime: '10:00', endTime: '11:00', status: SLOT_STATUS.BOOKED },
-    { idx: 4, label: 'Tech Screening B', startTime: '11:30', endTime: '12:30', status: SLOT_STATUS.LOCKED_AVAILABLE },
-  ];
+  // 5. Availability Slots
+  await upsertSlot({
+    interviewerId: interviewerProfiles[0]._id,
+    label: 'Morning Block A',
+    startTime: '10:00',
+    endTime: '11:30',
+    status: SLOT_STATUS.LOCKED_AVAILABLE,
+  });
+  await upsertSlot({
+    interviewerId: interviewerProfiles[1]._id,
+    label: 'Morning Block A',
+    startTime: '10:00',
+    endTime: '11:30',
+    status: SLOT_STATUS.LOCKED_AVAILABLE,
+  });
+  await upsertSlot({
+    interviewerId: interviewerProfiles[2]._id,
+    label: 'Morning Block A',
+    startTime: '10:15',
+    endTime: '11:45',
+    status: SLOT_STATUS.LOCKED_AVAILABLE,
+  });
+  await upsertSlot({
+    interviewerId: interviewerProfiles[3]._id,
+    label: 'HR Panel Window',
+    startTime: '10:30',
+    endTime: '12:00',
+    status: SLOT_STATUS.LOCKED_AVAILABLE,
+  });
+  const int5Slot = await upsertSlot({
+    interviewerId: interviewerProfiles[4]._id,
+    label: 'Tech Screening A',
+    startTime: '10:00',
+    endTime: '11:00',
+    status: SLOT_STATUS.LOCKED_AVAILABLE,
+  });
 
-  const createdSlots = [];
-  for (const def of slotDefs) {
-    const slot = await AvailabilitySlot.create({
-      interviewerId: interviewers[def.idx]._id,
-      label: def.label,
-      startTime: def.startTime,
-      endTime: def.endTime,
-      status: def.status,
-    });
-    createdSlots.push(slot);
-  }
-
-  // 5. Candidates (including an email alias duplicate example for HR visibility)
+  // 6. Candidates (candidate_1 ... candidate_7)
   const now = Date.now();
-  const candidateSeed = [
+  await CandidateProfile.findOneAndUpdate(
+    { userId: primaryCandidateUser._id },
     {
-      name: 'Karthik Reddy',
-      email: 'karthik.candidate@interviewsync.demo',
-      phone: '+91 90001 11223',
-      primaryTechStack: ['React', 'Node.js', 'MongoDB'],
-      secondaryTechStack: ['Express', 'Tailwind CSS'],
-      experienceYears: 2.5,
-      currentRound: ROUNDS.TECH_1,
-      status: CANDIDATE_STATUS.WAITING,
-      queueOffsetMin: 28,
-      links: {
-        linkedin: 'https://linkedin.com/in/karthik-reddy-dev',
-        leetcode: 'https://leetcode.com/u/karthik_reddy',
-        github: 'https://github.com/karthik-reddy-dev',
-        portfolio: 'https://karthik-mern-demo.vercel.app',
+      $setOnInsert: {
+        userId: primaryCandidateUser._id,
+        fullName: 'candidate_1',
+        email: DEMO_USERS.CANDIDATE.email,
+        phone: DEMO_USERS.CANDIDATE.phone,
+        primaryTechStack: ['React', 'Node.js', 'MongoDB'],
+        secondaryTechStack: ['Express', 'Tailwind CSS'],
+        experienceYears: 2.5,
+        currentRound: ROUNDS.TECH_1,
+        status: CANDIDATE_STATUS.WAITING,
+        queueEnteredAt: new Date(now - 28 * 60 * 1000),
+        links: {
+          linkedin: 'https://linkedin.com/in/candidate-1',
+          leetcode: 'https://leetcode.com/u/candidate_1',
+          github: 'https://github.com/candidate-1',
+          portfolio: 'https://candidate-1.vercel.app',
+        },
       },
     },
+    { upsert: true, new: true }
+  );
+
+  const extraCandidates = [
     {
-      name: 'Sneha Iyer',
-      email: 'sneha.iyer@interviewsync.demo',
+      name: 'candidate_2',
+      email: 'candidate_2@yopmail.com',
       phone: '+91 90002 22334',
       primaryTechStack: ['Java', 'Spring Boot', 'SQL'],
       secondaryTechStack: ['Docker', 'Kafka'],
@@ -203,15 +353,32 @@ async function seedDatabase({ manageConnection = true } = {}) {
       status: CANDIDATE_STATUS.WAITING,
       queueOffsetMin: 21,
       links: {
-        linkedin: 'https://linkedin.com/in/sneha-iyer-java',
-        leetcode: 'https://leetcode.com/u/sneha_iyer',
-        github: 'https://github.com/sneha-iyer-dev',
-        portfolio: 'https://sneha-spring-demo.onrender.com',
+        linkedin: 'https://linkedin.com/in/candidate-2',
+        leetcode: 'https://leetcode.com/u/candidate_2',
+        github: 'https://github.com/candidate-2',
+        portfolio: 'https://candidate-2.onrender.com',
       },
     },
     {
-      name: 'Dev Patel',
-      email: 'dev.patel@interviewsync.demo',
+      name: 'candidate_3',
+      email: 'candidate_3@yopmail.com',
+      phone: '+91 90004 44556',
+      primaryTechStack: ['Python', 'Django', 'PostgreSQL'],
+      secondaryTechStack: ['AWS', 'Redis'],
+      experienceYears: 3.5,
+      currentRound: ROUNDS.TECH_1,
+      status: CANDIDATE_STATUS.WAITING,
+      queueOffsetMin: 18,
+      links: {
+        linkedin: 'https://linkedin.com/in/candidate-3',
+        leetcode: 'https://leetcode.com/u/candidate_3',
+        github: 'https://github.com/candidate-3',
+        portfolio: 'https://candidate-3.vercel.app',
+      },
+    },
+    {
+      name: 'candidate_4',
+      email: 'candidate_4@yopmail.com',
       phone: '+91 90003 33445',
       primaryTechStack: ['React', 'System Design', 'Leadership'],
       secondaryTechStack: ['Node.js', 'GraphQL'],
@@ -220,16 +387,16 @@ async function seedDatabase({ manageConnection = true } = {}) {
       status: CANDIDATE_STATUS.WAITING,
       queueOffsetMin: 14,
       links: {
-        linkedin: 'https://linkedin.com/in/dev-patel-fs',
-        leetcode: 'https://leetcode.com/u/dev_patel',
-        github: 'https://github.com/dev-patel-fs',
-        portfolio: 'https://devpatel.dev',
+        linkedin: 'https://linkedin.com/in/candidate-4',
+        leetcode: 'https://leetcode.com/u/candidate_4',
+        github: 'https://github.com/candidate-4',
+        portfolio: 'https://candidate-4.dev',
       },
     },
     {
-      // Intentional duplicate email alias & phone to demonstrate HR duplicate warning badge
-      name: 'Karthik R.',
-      email: 'karthik.candidate+drive@interviewsync.demo',
+      // Intentional duplicate phone & GitHub with candidate_1 for duplicate flag testing
+      name: 'candidate_5',
+      email: 'candidate_5@yopmail.com',
       phone: '+91 90001 11223',
       primaryTechStack: ['React', 'Node.js', 'Express'],
       secondaryTechStack: ['MongoDB'],
@@ -238,309 +405,176 @@ async function seedDatabase({ manageConnection = true } = {}) {
       status: CANDIDATE_STATUS.WAITING,
       queueOffsetMin: 9,
       links: {
-        linkedin: 'https://linkedin.com/in/karthik-reddy-dev',
-        leetcode: 'https://leetcode.com/u/karthik_reddy',
-        github: 'https://github.com/karthik-reddy-dev',
+        linkedin: 'https://linkedin.com/in/candidate-1',
+        leetcode: 'https://leetcode.com/u/candidate_1',
+        github: 'https://github.com/candidate-1',
         portfolio: '',
       },
     },
     {
-      name: 'Nisha Kapoor',
-      email: 'nisha.kapoor@interviewsync.demo',
-      phone: '+91 90004 44556',
-      primaryTechStack: ['Python', 'Django', 'PostgreSQL'],
-      secondaryTechStack: ['AWS', 'Redis'],
-      experienceYears: 3.5,
-      currentRound: ROUNDS.TECH_2,
-      status: CANDIDATE_STATUS.IN_ROUND,
-      queueOffsetMin: 40,
-      links: {
-        linkedin: 'https://linkedin.com/in/nisha-kapoor-py',
-        leetcode: 'https://leetcode.com/u/nisha_kapoor',
-        github: 'https://github.com/nisha-kapoor-py',
-        portfolio: 'https://nisha-api-hub.vercel.app',
-      },
-    },
-    {
-      name: 'Siddharth Joshi',
-      email: 'siddharth.joshi@interviewsync.demo',
+      name: 'candidate_6',
+      email: 'candidate_6@yopmail.com',
       phone: '+91 90005 55667',
       primaryTechStack: ['React', 'TypeScript', 'Node.js'],
-      secondaryTechStack: ['GraphQL', 'Jest'],
+      secondaryTechStack: ['GraphQL'],
       experienceYears: 2,
       currentRound: ROUNDS.TECH_1,
-      status: CANDIDATE_STATUS.IN_ROUND,
+      status: CANDIDATE_STATUS.WAITING,
       queueOffsetMin: 35,
       links: {
-        linkedin: 'https://linkedin.com/in/siddharth-joshi',
-        leetcode: 'https://leetcode.com/u/sid_joshi',
-        github: 'https://github.com/siddharth-joshi-dev',
-        portfolio: 'https://sid-ui-lab.netlify.app',
+        linkedin: 'https://linkedin.com/in/candidate-6',
+        leetcode: 'https://leetcode.com/u/candidate_6',
+        github: 'https://github.com/candidate-6',
+        portfolio: 'https://candidate-6.netlify.app',
       },
     },
     {
-      name: 'Aisha Khan',
-      email: 'aisha.khan@interviewsync.demo',
+      name: 'candidate_7',
+      email: 'candidate_7@yopmail.com',
       phone: '+91 90006 66778',
       primaryTechStack: ['React', 'Node.js', 'MongoDB'],
-      secondaryTechStack: ['Docker', 'CI/CD'],
+      secondaryTechStack: ['Docker'],
       experienceYears: 3,
       currentRound: ROUNDS.TECH_2,
       status: CANDIDATE_STATUS.ON_HOLD,
-      queueOffsetMin: 55,
+      queueOffsetMin: 45,
       links: {
-        linkedin: 'https://linkedin.com/in/aisha-khan-dev',
-        leetcode: 'https://leetcode.com/u/aisha_k',
-        github: 'https://github.com/aisha-khan-dev',
-        portfolio: 'https://aisha-projects.vercel.app',
-      },
-    },
-    {
-      name: 'Raghavendra S.',
-      email: 'raghav.s@interviewsync.demo',
-      phone: '+91 90007 77889',
-      primaryTechStack: ['Python', 'REST API', 'AWS'],
-      secondaryTechStack: ['FastAPI', 'PostgreSQL'],
-      experienceYears: 4,
-      currentRound: ROUNDS.TECH_1,
-      status: CANDIDATE_STATUS.DELAYED,
-      delayGraceUntil: new Date(now + 8 * 60 * 1000),
-      queueOffsetMin: 18,
-      links: {
-        linkedin: 'https://linkedin.com/in/raghav-s',
-        leetcode: '',
-        github: 'https://github.com/raghav-s-py',
-        portfolio: '',
+        linkedin: 'https://linkedin.com/in/candidate-7',
+        leetcode: 'https://leetcode.com/u/candidate_7',
+        github: 'https://github.com/candidate-7',
+        portfolio: 'https://candidate-7.vercel.app',
       },
     },
   ];
 
-  const candidates = [];
-  for (const data of candidateSeed) {
-    const user = await User.create({
+  const candidateByEmail = {};
+  for (const data of extraCandidates) {
+    const user = await upsertUser({
       name: data.name,
       email: data.email,
-      passwordHash,
+      password: SHARED_PASSWORD,
       role: ROLES.CANDIDATE,
       phone: data.phone,
     });
-    const profile = await CandidateProfile.create({
-      userId: user._id,
-      fullName: data.name,
-      email: data.email,
-      phone: data.phone,
-      primaryTechStack: data.primaryTechStack,
-      secondaryTechStack: data.secondaryTechStack,
-      experienceYears: data.experienceYears,
-      currentRound: data.currentRound,
-      status: data.status,
-      queueEnteredAt: new Date(now - data.queueOffsetMin * 60 * 1000),
-      delayGraceUntil: data.delayGraceUntil || null,
-      links: data.links,
-    });
-    candidates.push(profile);
+    const profile = await CandidateProfile.findOneAndUpdate(
+      { userId: user._id },
+      {
+        $setOnInsert: {
+          userId: user._id,
+          fullName: data.name,
+          email: data.email,
+          phone: data.phone,
+          primaryTechStack: data.primaryTechStack,
+          secondaryTechStack: data.secondaryTechStack,
+          experienceYears: data.experienceYears,
+          currentRound: data.currentRound,
+          status: data.status,
+          queueEnteredAt: new Date(now - data.queueOffsetMin * 60 * 1000),
+          links: data.links,
+        },
+      },
+      { upsert: true, new: true }
+    );
+    candidateByEmail[data.email] = profile;
   }
 
-  // 6. Active Interviews
-  const active1 = await Interview.create({
-    candidateId: candidates[4]._id,
-    interviewerId: interviewers[1]._id,
-    slotId: createdSlots[2]._id,
-    roomId: roomByCode['F3-302']._id,
-    round: ROUNDS.TECH_2,
-    status: INTERVIEW_STATUS.IN_PROGRESS,
-    floor: 3,
-    cabin: '302',
-    matchScore: 100,
-    matchingSkills: ['Python', 'Django', 'PostgreSQL'],
-    requiredSkills: ['Python', 'Django', 'PostgreSQL'],
-    scheduledAt: new Date(now - 25 * 60 * 1000),
-    startedAt: new Date(now - 18 * 60 * 1000),
-    approvedBy: hrUser._id,
+  // 7. Create 1 ONGOING interview (interviewer_5 <-> candidate_6)
+  const cand6 = candidateByEmail['candidate_6@yopmail.com'];
+  const existingOngoing = await Interview.countDocuments({
+    interviewerId: interviewerProfiles[4]._id,
+    status: { $in: [INTERVIEW_STATUS.SCHEDULED, INTERVIEW_STATUS.IN_PROGRESS] },
   });
 
-  const active2 = await Interview.create({
-    candidateId: candidates[5]._id,
-    interviewerId: interviewers[4]._id,
-    slotId: createdSlots[8]._id,
-    roomId: roomByCode['F4-403']._id,
-    round: ROUNDS.TECH_1,
-    status: INTERVIEW_STATUS.SCHEDULED,
-    floor: 4,
-    cabin: '403',
-    matchScore: 100,
-    matchingSkills: ['React', 'TypeScript', 'Node.js'],
-    requiredSkills: ['React', 'TypeScript', 'Node.js'],
-    scheduledAt: new Date(now - 8 * 60 * 1000),
-    approvedBy: hrUser._id,
-  });
-
-  await Promise.all([
-    CandidateProfile.findByIdAndUpdate(candidates[4]._id, {
-      $set: {
-        assignedInterviewId: active1._id,
-        assignedRoomId: roomByCode['F3-302']._id,
-        assignedFloor: 3,
-        assignedCabin: '302',
-      },
-    }),
-    InterviewerProfile.findByIdAndUpdate(interviewers[1]._id, {
-      $set: { activeInterviewId: active1._id },
-    }),
-    AvailabilitySlot.findByIdAndUpdate(createdSlots[2]._id, {
-      $set: { assignedInterviewId: active1._id },
-    }),
-    Room.findByIdAndUpdate(roomByCode['F3-302']._id, {
-      $set: { currentInterviewId: active1._id },
-    }),
-    CandidateProfile.findByIdAndUpdate(candidates[5]._id, {
-      $set: {
-        assignedInterviewId: active2._id,
-        assignedRoomId: roomByCode['F4-403']._id,
-        assignedFloor: 4,
-        assignedCabin: '403',
-      },
-    }),
-    InterviewerProfile.findByIdAndUpdate(interviewers[4]._id, {
-      $set: { activeInterviewId: active2._id },
-    }),
-    AvailabilitySlot.findByIdAndUpdate(createdSlots[8]._id, {
-      $set: { assignedInterviewId: active2._id },
-    }),
-    Room.findByIdAndUpdate(roomByCode['F4-403']._id, {
-      $set: { currentInterviewId: active2._id },
-    }),
-  ]);
-
-  // 7. Completed historical rounds & feedback timeline logs
-  const pastRoundDev1 = await Interview.create({
-    candidateId: candidates[2]._id,
-    interviewerId: interviewers[0]._id,
-    slotId: createdSlots[1]._id,
-    roomId: roomByCode['F3-301']._id,
-    round: ROUNDS.TECH_1,
-    status: INTERVIEW_STATUS.COMPLETED,
-    floor: 3,
-    cabin: '301',
-    matchScore: 67,
-    matchingSkills: ['React', 'System Design'],
-    requiredSkills: ['React', 'System Design', 'Leadership'],
-    scheduledAt: new Date(now - 130 * 60 * 1000),
-    startedAt: new Date(now - 125 * 60 * 1000),
-    endedAt: new Date(now - 90 * 60 * 1000),
-    approvedBy: hrUser._id,
-    feedback: {
-      verdict: VERDICTS.PASS,
-      technicalScore: 4,
-      communicationScore: 5,
-      problemSolvingScore: 4,
-      strengths: 'Clear React component design and solid state management trade-offs.',
-      concerns: 'Could elaborate further on database sharding strategies.',
-      comments: 'Strong technical foundation; recommend moving to TECH_2 immediately.',
-      submittedAt: new Date(now - 88 * 60 * 1000),
-    },
-  });
-
-  const pastRoundDev2 = await Interview.create({
-    candidateId: candidates[2]._id,
-    interviewerId: interviewers[3]._id,
-    slotId: createdSlots[7]._id,
-    roomId: roomByCode['F4-401']._id,
-    round: ROUNDS.TECH_2,
-    status: INTERVIEW_STATUS.COMPLETED,
-    floor: 4,
-    cabin: '401',
-    matchScore: 100,
-    matchingSkills: ['React', 'System Design', 'Leadership'],
-    requiredSkills: ['React', 'System Design', 'Leadership'],
-    scheduledAt: new Date(now - 80 * 60 * 1000),
-    startedAt: new Date(now - 75 * 60 * 1000),
-    endedAt: new Date(now - 40 * 60 * 1000),
-    approvedBy: hrUser._id,
-    feedback: {
-      verdict: VERDICTS.PASS,
-      technicalScore: 5,
-      communicationScore: 4,
-      problemSolvingScore: 5,
-      strengths: 'Excellent system design walkthrough with realistic SLAs and caching.',
-      concerns: '',
-      comments: 'Ready for final GENERAL_HR discussion.',
-      submittedAt: new Date(now - 38 * 60 * 1000),
-    },
-  });
-
-  await RoundLog.insertMany([
-    {
-      candidateId: candidates[2]._id,
-      interviewId: pastRoundDev1._id,
+  if (existingOngoing === 0) {
+    const ongoing = await Interview.create({
+      candidateId: cand6._id,
+      interviewerId: interviewerProfiles[4]._id,
+      slotId: int5Slot._id,
+      roomId: roomByCode['F4-403']._id,
       round: ROUNDS.TECH_1,
-      eventType: 'FEEDBACK_SUBMITTED',
-      summary: 'Passed TECH_1 (PASS). Auto-queued for TECH_2.',
-      verdict: VERDICTS.PASS,
-      actorName: 'Arjun Verma',
-      actorRole: ROLES.INTERVIEWER,
-      createdAt: new Date(now - 88 * 60 * 1000),
-    },
-    {
-      candidateId: candidates[2]._id,
-      interviewId: pastRoundDev2._id,
-      round: ROUNDS.TECH_2,
-      eventType: 'FEEDBACK_SUBMITTED',
-      summary: 'Passed TECH_2 (PASS). Auto-queued for GENERAL_HR.',
-      verdict: VERDICTS.PASS,
-      actorName: 'Ananya Rao',
-      actorRole: ROLES.INTERVIEWER,
-      createdAt: new Date(now - 38 * 60 * 1000),
-    },
-    {
-      candidateId: candidates[4]._id,
-      interviewId: active1._id,
-      round: ROUNDS.TECH_2,
-      eventType: 'MATCH_APPROVED',
-      summary: 'Assigned to Priya Menon in Floor 3, Cabin 302 (100% stack match).',
-      actorName: 'Meera Nair',
-      actorRole: ROLES.HR,
-      createdAt: new Date(now - 25 * 60 * 1000),
-    },
-    {
-      candidateId: candidates[4]._id,
-      interviewId: active1._id,
-      round: ROUNDS.TECH_2,
-      eventType: 'ROUND_STARTED',
-      summary: 'TECH_2 started in Floor 3, Cabin 302.',
-      actorName: 'Priya Menon',
-      actorRole: ROLES.INTERVIEWER,
-      createdAt: new Date(now - 18 * 60 * 1000),
-    },
-    {
-      candidateId: candidates[7]._id,
-      round: ROUNDS.TECH_1,
-      eventType: 'MARKED_DELAYED',
-      summary: 'Marked DELAYED (10-min grace window). Room and interviewer slot released.',
-      actorName: 'Meera Nair',
-      actorRole: ROLES.HR,
-      createdAt: new Date(now - 2 * 60 * 1000),
-    },
-    {
-      candidateId: candidates[6]._id,
-      round: ROUNDS.TECH_2,
-      eventType: 'MOVED_ON_HOLD',
-      summary: 'Moved to ON_HOLD for panel review without locking a room or interviewer.',
-      actorName: 'Meera Nair',
-      actorRole: ROLES.HR,
-      createdAt: new Date(now - 12 * 60 * 1000),
-    },
-  ]);
+      status: INTERVIEW_STATUS.IN_PROGRESS,
+      floor: 4,
+      cabin: '403',
+      matchScore: 100,
+      matchingSkills: ['React', 'TypeScript', 'Node.js'],
+      requiredSkills: ['React', 'TypeScript', 'Node.js'],
+      scheduledAt: new Date(now - 20 * 60 * 1000),
+      startedAt: new Date(now - 14 * 60 * 1000),
+      approvedBy: hrUser._id,
+    });
+
+    await Promise.all([
+      CandidateProfile.findByIdAndUpdate(cand6._id, {
+        $set: {
+          status: CANDIDATE_STATUS.IN_ROUND,
+          assignedInterviewId: ongoing._id,
+          assignedRoomId: roomByCode['F4-403']._id,
+          assignedFloor: 4,
+          assignedCabin: '403',
+        },
+      }),
+      InterviewerProfile.findByIdAndUpdate(interviewerProfiles[4]._id, {
+        $set: { isCurrentlyFree: false, activeInterviewId: ongoing._id },
+      }),
+      AvailabilitySlot.findByIdAndUpdate(int5Slot._id, {
+        $set: { status: SLOT_STATUS.BOOKED, assignedInterviewId: ongoing._id },
+      }),
+      Room.findByIdAndUpdate(roomByCode['F4-403']._id, {
+        $set: { status: ROOM_STATUS.OCCUPIED, currentInterviewId: ongoing._id },
+      }),
+      RoundLog.create({
+        candidateId: cand6._id,
+        interviewId: ongoing._id,
+        round: ROUNDS.TECH_1,
+        eventType: 'ROUND_STARTED',
+        summary: 'TECH_1 in progress with interviewer_5 in Floor 4, Cabin 403.',
+        actorName: hrUser.name,
+        actorRole: ROLES.HR,
+      }),
+    ]);
+  }
+
+  // 8. Completed round history for candidate_4
+  const cand4 = candidateByEmail['candidate_4@yopmail.com'];
+  const existingHistory = await RoundLog.countDocuments({
+    candidateId: cand4._id,
+    eventType: 'FEEDBACK_SUBMITTED',
+  });
+  if (existingHistory === 0) {
+    await RoundLog.insertMany([
+      {
+        candidateId: cand4._id,
+        round: ROUNDS.TECH_1,
+        eventType: 'FEEDBACK_SUBMITTED',
+        summary: 'Passed TECH_1 (PASS). Auto-queued for TECH_2.',
+        verdict: VERDICTS.PASS,
+        actorName: 'interviewer_1',
+        actorRole: ROLES.INTERVIEWER,
+        createdAt: new Date(now - 90 * 60 * 1000),
+      },
+      {
+        candidateId: cand4._id,
+        round: ROUNDS.TECH_2,
+        eventType: 'FEEDBACK_SUBMITTED',
+        summary: 'Passed TECH_2 (PASS). Auto-queued for GENERAL_HR.',
+        verdict: VERDICTS.PASS,
+        actorName: 'interviewer_4',
+        actorRole: ROLES.INTERVIEWER,
+        createdAt: new Date(now - 40 * 60 * 1000),
+      },
+    ]);
+  }
 
   await refreshDuplicateFlags();
   await recomputeQueuePositions();
 
-  console.log('\n[seed] InterviewSync sample data seeded successfully!');
+  console.log('\n[seed] Demo data seeded with numbered accounts!');
   console.log('------------------------------------------------------------');
-  console.log(`Demo Password (all accounts): ${DEMO_PASSWORD}`);
-  console.log('HR Coordinator : hr@interviewsync.demo');
-  console.log('Interviewer    : arjun.interviewer@interviewsync.demo');
-  console.log('Candidate      : karthik.candidate@interviewsync.demo');
+  console.log(`Password (ALL) : ${SHARED_PASSWORD}`);
+  console.log('ADMIN          : admin_1@yopmail.com');
+  console.log('HR             : hr_1@yopmail.com');
+  console.log('INTERVIEWERS   : interviewer_1..interviewer_6@yopmail.com');
+  console.log('CANDIDATES     : candidate_1..candidate_7@yopmail.com');
   console.log('------------------------------------------------------------\n');
 
   if (manageConnection) {
@@ -549,7 +583,8 @@ async function seedDatabase({ manageConnection = true } = {}) {
 }
 
 if (require.main === module) {
-  seedDatabase({ manageConnection: true }).catch((err) => {
+  const shouldReset = process.argv.includes('--reset');
+  seedDatabase({ manageConnection: true, reset: shouldReset }).catch((err) => {
     console.error('[seed] Failed:', err);
     process.exit(1);
   });
