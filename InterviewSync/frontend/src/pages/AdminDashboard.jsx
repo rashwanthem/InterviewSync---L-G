@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import {
   UserPlus,
   Trash2,
@@ -16,6 +16,9 @@ import {
   Eye,
   EyeOff,
   Copy,
+  GripVertical,
+  Pencil,
+  Clock,
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import StatusBadge from '../components/StatusBadge';
@@ -72,16 +75,25 @@ export default function AdminDashboard() {
   const [auditLogs, setAuditLogs] = useState([]);
   const [structures, setStructures] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('users');
+  const [activeTab, setActiveTab] = useState('candidates');
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
   const [busyId, setBusyId] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [roleFilter, setRoleFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
-  // Create structure modal
+  // Long-press / History detail modal
+  const holdTimerRef = useRef(null);
+  const [holdingUserId, setHoldingUserId] = useState('');
+  const [detailData, setDetailData] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [showTodayAvailability, setShowTodayAvailability] = useState(false);
+
+  // Create / edit structure modal
   const [structureOpen, setStructureOpen] = useState(false);
+  const [editingStructureId, setEditingStructureId] = useState(null);
+  const [dragRoundIdx, setDragRoundIdx] = useState(null);
+  const [dragOverRoundIdx, setDragOverRoundIdx] = useState(null);
   const [newStructure, setNewStructure] = useState({
     name: '',
     description: '',
@@ -195,19 +207,54 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleCreateStructure = async (e) => {
+  const openNewStructureModal = () => {
+    setEditingStructureId(null);
+    setNewStructure({
+      name: '',
+      description: '',
+      rounds: [
+        { code: 'TECH_1', name: 'Technical Round 1', type: 'TECH', order: 1 },
+        { code: 'GENERAL_HR', name: 'General HR Round', type: 'HR', order: 2 },
+      ],
+    });
+    setStructureOpen(true);
+  };
+
+  const openEditStructureModal = (structure) => {
+    setEditingStructureId(structure._id);
+    setNewStructure({
+      name: structure.name || '',
+      description: structure.description || '',
+      rounds: [...(structure.rounds || [])]
+        .sort((a, b) => a.order - b.order)
+        .map((r, i) => ({ code: r.code, name: r.name, type: r.type, order: i + 1 })),
+    });
+    setStructureOpen(true);
+  };
+
+  const handleSaveStructure = async (e) => {
     e.preventDefault();
     setError('');
     try {
-      await apiRequest('/structures', {
-        method: 'POST',
-        body: {
-          ...newStructure,
-          rounds: newStructure.rounds.map((r, i) => ({ ...r, order: i + 1 })),
-        },
-      });
+      const payload = {
+        ...newStructure,
+        rounds: newStructure.rounds.map((r, i) => ({ ...r, order: i + 1 })),
+      };
+      if (editingStructureId) {
+        await apiRequest(`/structures/${editingStructureId}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        notify('Interview structure updated.');
+      } else {
+        await apiRequest('/structures', {
+          method: 'POST',
+          body: payload,
+        });
+        notify('Interview structure draft created.');
+      }
       setStructureOpen(false);
-      notify('Interview structure draft created.');
+      setEditingStructureId(null);
       loadData();
     } catch (err) {
       setError(err.message);
@@ -219,7 +266,21 @@ export default function AdminDashboard() {
     setBusyId(structureId);
     try {
       await apiRequest(`/structures/${structureId}/activate`, { method: 'POST' });
-      notify('Interview structure activated and locked for drive scheduling.');
+      notify('Interview structure activated. All other structures have been deactivated.');
+      loadData();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleDeactivateStructure = async (structureId) => {
+    setError('');
+    setBusyId(structureId);
+    try {
+      await apiRequest(`/structures/${structureId}/deactivate`, { method: 'POST' });
+      notify('Interview structure deactivated. Scheduling is paused until one is active.');
       loadData();
     } catch (err) {
       setError(err.message);
@@ -250,13 +311,80 @@ export default function AdminDashboard() {
     }));
   };
 
-  const filteredUsers = users.filter((u) => {
+  const handleRoundDrop = (targetIdx) => {
+    if (dragRoundIdx === null || dragRoundIdx === targetIdx) {
+      setDragRoundIdx(null);
+      setDragOverRoundIdx(null);
+      return;
+    }
+
+    setNewStructure((prev) => {
+      const next = [...prev.rounds];
+      const [moved] = next.splice(dragRoundIdx, 1);
+      next.splice(targetIdx, 0, moved);
+      return {
+        ...prev,
+        rounds: next.map((r, i) => ({ ...r, order: i + 1 })),
+      };
+    });
+
+    setDragRoundIdx(null);
+    setDragOverRoundIdx(null);
+  };
+
+  const openUserDetails = async (userId) => {
+    setShowTodayAvailability(false);
+    setDetailLoading(true);
+    setDetailData({ loading: true });
+    try {
+      const data = await apiRequest(`/admin/users/${userId}/details`);
+      setDetailData(data);
+    } catch (err) {
+      setDetailData(null);
+      setError(err.message);
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const startHoldUser = (e, user) => {
+    if (e.target.closest('button, select, input, a')) return;
+    cancelHoldUser();
+    setHoldingUserId(user.id);
+    holdTimerRef.current = setTimeout(() => {
+      setHoldingUserId('');
+      openUserDetails(user.id);
+    }, 450);
+  };
+
+  const cancelHoldUser = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    setHoldingUserId('');
+  };
+
+  useEffect(() => () => cancelHoldUser(), []);
+
+  const candidatesList = users.filter((u) => u.role === 'CANDIDATE');
+  const interviewersList = users.filter((u) => u.role === 'INTERVIEWER');
+  const staffList = users.filter((u) => u.role === 'HR' || u.role === 'ADMIN');
+
+  const isUserTab = ['candidates', 'interviewers', 'staff'].includes(activeTab);
+  const tabUsers =
+    activeTab === 'candidates'
+      ? candidatesList
+      : activeTab === 'interviewers'
+      ? interviewersList
+      : staffList;
+
+  const filteredUsers = tabUsers.filter((u) => {
     const q = searchQuery.trim().toLowerCase();
     const matchesQuery =
       !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
-    const matchesRole = roleFilter === 'ALL' || u.role === roleFilter;
     const matchesStatus = statusFilter === 'ALL' || u.status === statusFilter;
-    return matchesQuery && matchesRole && matchesStatus;
+    return matchesQuery && matchesStatus;
   });
 
   const duplicatesCount = users.filter((u) => u.isDuplicateFlag).length;
@@ -298,7 +426,7 @@ export default function AdminDashboard() {
           <p className="mt-1 text-3xl font-extrabold text-slate-900">{users.length}</p>
         </div>
         <div className="card p-5">
-          <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Active Admins</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Other Admins</p>
           <p className="mt-1 text-3xl font-extrabold text-[#4F46E5]">{activeAdminsCount}</p>
         </div>
         <div className="card p-5">
@@ -313,18 +441,25 @@ export default function AdminDashboard() {
 
       {/* Tabs */}
       <div className="mb-5 flex flex-wrap gap-2 border-b border-[#E5E7EB] pb-3">
-        <button
-          type="button"
-          onClick={() => setActiveTab('users')}
-          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
-            activeTab === 'users'
-              ? 'bg-[#4F46E5] text-white'
-              : 'border border-[#E5E7EB] bg-white text-slate-700 hover:bg-slate-50'
-          }`}
-        >
-          <ShieldCheck className="h-4 w-4" />
-          Users & Roles ({users.length})
-        </button>
+        {[
+          { key: 'candidates', label: `Candidates (${candidatesList.length})` },
+          { key: 'interviewers', label: `Interviewers (${interviewersList.length})` },
+          { key: 'staff', label: `HR & Admins (${staffList.length})` },
+        ].map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => setActiveTab(tab.key)}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+              activeTab === tab.key
+                ? 'bg-[#4F46E5] text-white shadow-sm'
+                : 'border border-[#E5E7EB] bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <ShieldCheck className="h-4 w-4" />
+            {tab.label}
+          </button>
+        ))}
         <button
           type="button"
           onClick={() => setActiveTab('structures')}
@@ -353,32 +488,20 @@ export default function AdminDashboard() {
 
       {loading ? (
         <div className="card p-10 text-center text-sm text-slate-500">Loading admin data...</div>
-      ) : activeTab === 'users' ? (
+      ) : isUserTab ? (
         <div className="space-y-3">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <input
                 className="input-field !pl-9"
-                placeholder="Search by name or email..."
+                placeholder="Search by name or email... (Tip: Long-press any card for full history)"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
             </div>
             <select
               className="input-field sm:w-44"
-              value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
-            >
-              <option value="ALL">All Roles</option>
-              {ROLE_OPTIONS.map((role) => (
-                <option key={role} value={role}>
-                  {role}
-                </option>
-              ))}
-            </select>
-            <select
-              className="input-field sm:w-40"
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
             >
@@ -402,10 +525,15 @@ export default function AdminDashboard() {
                 return (
                   <article
                     key={user.id}
+                    onPointerDown={(e) => startHoldUser(e, user)}
+                    onPointerUp={cancelHoldUser}
+                    onPointerLeave={cancelHoldUser}
+                    onPointerCancel={cancelHoldUser}
                     style={{ animationDelay: `${idx * 45}ms` }}
-                    className={`animate-card-in group overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white shadow-sm transition-all duration-200 hover:-translate-y-1 hover:shadow-lg ${visual.hoverBorder} ${
-                      user.status === 'DISABLED' ? 'opacity-85' : ''
-                    }`}
+                    title="Long-press to inspect full history, queue, and feedback"
+                    className={`animate-card-in group select-none overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white shadow-sm transition-all duration-200 hover:-translate-y-1 hover:shadow-lg ${visual.hoverBorder} ${
+                      holdingUserId === user.id ? 'scale-[0.98] ring-2 ring-[#4F46E5]/40' : ''
+                    } ${user.status === 'DISABLED' ? 'opacity-85' : ''}`}
                   >
                     <div className={`h-1 w-full ${visual.stripe}`} />
                     <div className="p-5">
@@ -438,6 +566,29 @@ export default function AdminDashboard() {
                           {/* Only show meaningful status/warning badges (no clutter) */}
                           <div className="mt-2 flex flex-wrap items-center gap-1.5">
                             <StatusBadge value={user.status} />
+                            {user.candidateSummary && (
+                              <>
+                                <StatusBadge value={user.candidateSummary.currentRound} />
+                                <StatusBadge value={user.candidateSummary.status} />
+                              </>
+                            )}
+                            {user.interviewerSummary && (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ring-inset ${
+                                  user.interviewerSummary.emergencyMode
+                                    ? 'bg-rose-50 text-[#DC2626] ring-rose-200'
+                                    : user.interviewerSummary.isCurrentlyFree
+                                    ? 'bg-emerald-50 text-[#059669] ring-emerald-200'
+                                    : 'bg-indigo-50 text-[#4F46E5] ring-indigo-200'
+                                }`}
+                              >
+                                {user.interviewerSummary.emergencyMode
+                                  ? 'EMERGENCY'
+                                  : user.interviewerSummary.isCurrentlyFree
+                                  ? 'FREE'
+                                  : 'IN ROUND'}
+                              </span>
+                            )}
                             {user.mustChangePassword && (
                               <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-[#D97706] ring-1 ring-amber-200">
                                 <Lock className="h-2.5 w-2.5" />
@@ -474,6 +625,15 @@ export default function AdminDashboard() {
                         </select>
 
                         <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openUserDetails(user.id)}
+                            title="View full history & feedback"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-slate-50 px-2 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-indigo-50 hover:text-[#4F46E5]"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            History
+                          </button>
                           <button
                             type="button"
                             disabled={isSelf || isBusy}
@@ -517,58 +677,103 @@ export default function AdminDashboard() {
       ) : activeTab === 'structures' ? (
         <div className="space-y-4">
           <div className="flex justify-end">
-            <button type="button" onClick={() => setStructureOpen(true)} className="btn-primary">
+            <button type="button" onClick={openNewStructureModal} className="btn-primary">
               <Plus className="h-4 w-4" />
               New Structure Draft
             </button>
           </div>
 
           <div className="grid gap-4 md:grid-cols-2">
-            {structures.map((structure) => (
-              <div key={structure._id} className="card p-5">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900">{structure.name}</h3>
-                    {structure.description && (
-                      <p className="mt-0.5 text-xs text-slate-500">{structure.description}</p>
+            {structures.map((structure, idx) => (
+              <article
+                key={structure._id}
+                style={{ animationDelay: `${idx * 50}ms` }}
+                className={`animate-card-in overflow-hidden rounded-2xl border bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
+                  structure.isActive
+                    ? 'border-emerald-300 ring-1 ring-emerald-200'
+                    : 'border-[#E5E7EB] opacity-80'
+                }`}
+              >
+                <div
+                  className={`h-1 w-full ${
+                    structure.isActive ? 'bg-[#059669]' : 'bg-slate-300'
+                  }`}
+                />
+                <div className="p-5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">{structure.name}</h3>
+                      {structure.description && (
+                        <p className="mt-0.5 text-xs text-slate-500">{structure.description}</p>
+                      )}
+                    </div>
+                    {structure.isActive ? (
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-[#059669] ring-1 ring-emerald-200">
+                        <span className="h-2 w-2 rounded-full bg-[#059669] animate-pulse" />
+                        Active
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-500 ring-1 ring-slate-200">
+                        Deactivated
+                      </span>
                     )}
                   </div>
-                  {structure.isActive ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-[#059669] ring-1 ring-emerald-200">
-                      <Lock className="h-3 w-3" />
-                      Active
+
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    {[...(structure.rounds || [])]
+                      .sort((a, b) => a.order - b.order)
+                      .map((round, i) => (
+                        <div
+                          key={round.code}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-slate-50 px-3 py-1.5 text-xs"
+                        >
+                          <span className="font-bold text-slate-500">{i + 1}.</span>
+                          <span className="font-semibold text-slate-900">{round.name}</span>
+                          <StatusBadge value={round.type} />
+                        </div>
+                      ))}
+                  </div>
+
+                  <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3.5">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      {structure.isActive
+                        ? 'Followed for current drive scheduling'
+                        : 'Inactive — not used for scheduling'}
                     </span>
-                  ) : (
-                    <StatusBadge value="HIDDEN" />
-                  )}
-                </div>
-
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  {[...(structure.rounds || [])]
-                    .sort((a, b) => a.order - b.order)
-                    .map((round, i) => (
-                      <div
-                        key={round.code}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E7EB] bg-slate-50 px-3 py-1.5 text-xs"
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyId === structure._id}
+                        onClick={() => openEditStructureModal(structure)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                       >
-                        <span className="font-bold text-slate-500">{i + 1}.</span>
-                        <span className="font-semibold text-slate-900">{round.name}</span>
-                        <StatusBadge value={round.type} />
-                      </div>
-                    ))}
+                        <Pencil className="h-3 w-3" />
+                        Edit
+                      </button>
+                      {structure.isActive ? (
+                        <button
+                          type="button"
+                          disabled={busyId === structure._id}
+                          onClick={() => handleDeactivateStructure(structure._id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 transition hover:bg-amber-100 disabled:opacity-50"
+                        >
+                          Deactivate
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyId === structure._id}
+                          onClick={() => handleActivateStructure(structure._id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-[#059669] hover:text-white disabled:opacity-50"
+                        >
+                          <Lock className="h-3 w-3" />
+                          Set Active
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
-
-                {!structure.isActive && (
-                  <button
-                    type="button"
-                    disabled={busyId === structure._id}
-                    onClick={() => handleActivateStructure(structure._id)}
-                    className="btn-success mt-4 w-full !py-2 text-xs"
-                  >
-                    Activate & Lock Structure
-                  </button>
-                )}
-              </div>
+              </article>
             ))}
           </div>
         </div>
@@ -723,6 +928,214 @@ export default function AdminDashboard() {
         </form>
       </Modal>
 
+      {/* Full User History & Details Modal (Long-Press or History button) */}
+      <Modal
+        open={Boolean(detailData)}
+        title={detailData?.user ? `${detailData.user.name} (${detailData.user.role})` : 'Loading...'}
+        subtitle={detailData?.user?.email || 'Fetching complete history and feedback...'}
+        maxWidth="max-w-2xl"
+        onClose={() => setDetailData(null)}
+      >
+        {detailLoading || detailData?.loading ? (
+          <div className="py-10 text-center text-sm text-slate-500">Loading full details...</div>
+        ) : detailData?.user?.role === 'CANDIDATE' ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E5E7EB] bg-slate-50 p-3 text-xs">
+              <StatusBadge value={detailData.profile?.status || 'UNKNOWN'} />
+              <StatusBadge value={detailData.profile?.currentRound || 'TECH_1'} />
+              <StatusBadge value={detailData.profile?.resultVisibility || 'HIDDEN'} />
+              {detailData.profile?.assignedFloor && (
+                <span className="font-semibold text-[#4F46E5]">
+                  Floor {detailData.profile.assignedFloor}, Cabin {detailData.profile.assignedCabin}
+                </span>
+              )}
+            </div>
+
+            {detailData.profile?.primaryTechStack?.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {detailData.profile.primaryTechStack.map((s) => (
+                  <span key={s} className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                    {s}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {detailData.queuedFor?.length > 0 && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                  Queued For
+                </p>
+                {detailData.queuedFor.map((q) => (
+                  <p key={q._id} className="mt-1 text-xs font-semibold text-slate-800">
+                    #{q.roomQueuePosition} with {q.interviewerId?.fullName} ({q.round})
+                  </p>
+                ))}
+              </div>
+            )}
+
+            <div>
+              <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                All Interviews &amp; Feedback ({detailData.interviews?.length || 0})
+              </h4>
+              {(detailData.interviews || []).length === 0 ? (
+                <p className="text-xs text-slate-400">No interviews recorded yet.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {detailData.interviews.map((iv) => (
+                    <div key={iv._id} className="rounded-xl border border-[#E5E7EB] bg-slate-50/50 p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <StatusBadge value={iv.round} />
+                          <StatusBadge value={iv.feedback?.verdict || iv.status} />
+                        </div>
+                        <span className="text-slate-500">
+                          {iv.interviewerId?.fullName || 'Panel'} • F{iv.floor}-{iv.cabin}
+                        </span>
+                      </div>
+                      {iv.feedback && (
+                        <div className="mt-2 space-y-1 text-slate-700">
+                          <p className="font-semibold">
+                            Tech {iv.feedback.technicalScore}/5 • Comm {iv.feedback.communicationScore}/5 • PS {iv.feedback.problemSolvingScore}/5
+                          </p>
+                          <p>{iv.feedback.comments}</p>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : detailData?.user?.role === 'INTERVIEWER' ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E5E7EB] bg-slate-50 p-3 text-xs">
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-bold ${
+                  detailData.profile?.emergencyMode
+                    ? 'bg-rose-100 text-[#DC2626]'
+                    : detailData.profile?.isCurrentlyFree
+                    ? 'bg-emerald-100 text-[#059669]'
+                    : 'bg-indigo-100 text-[#4F46E5]'
+                }`}
+              >
+                {detailData.profile?.emergencyMode
+                  ? 'EMERGENCY'
+                  : detailData.profile?.isCurrentlyFree
+                  ? 'AVAILABLE NOW'
+                  : 'BUSY / IN ROUND'}
+              </span>
+              <span className="font-medium text-slate-700">
+                Floor {detailData.profile?.floor}, Cabin {detailData.profile?.cabin}
+              </span>
+              {(detailData.profile?.eligibleRounds || []).map((r) => (
+                <StatusBadge key={r} value={r} />
+              ))}
+              <button
+                type="button"
+                onClick={() => setShowTodayAvailability((prev) => !prev)}
+                className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#4F46E5] shadow-sm transition hover:bg-indigo-50"
+              >
+                <Clock className="h-3.5 w-3.5" />
+                {showTodayAvailability ? "Hide Today's Availability" : "View Today's Availability"}
+              </button>
+            </div>
+
+            {showTodayAvailability && (
+              <div className="animate-popup-in rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5">
+                <div className="mb-2 flex items-center justify-between">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#059669]">
+                    Today’s Availability ({new Date().toLocaleDateString()})
+                  </p>
+                  <span className="text-[10px] font-semibold text-slate-500">
+                    {(detailData.slots || []).length} slot(s)
+                  </span>
+                </div>
+                {(detailData.slots || []).length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    No availability slots added for today.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {detailData.slots.map((slot) => (
+                      <div
+                        key={slot._id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-100 bg-white px-3 py-2 text-xs"
+                      >
+                        <div>
+                          <p className="font-bold text-slate-900">{slot.label}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {slot.startTime} – {slot.endTime}
+                          </p>
+                        </div>
+                        <StatusBadge value={slot.status} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {detailData.queuedCandidates?.length > 0 && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                  Queued Candidates ({detailData.queuedCandidates.length})
+                </p>
+                {detailData.queuedCandidates.map((q) => (
+                  <p key={q._id} className="mt-1 text-xs font-semibold text-slate-800">
+                    #{q.roomQueuePosition} {q.candidateId?.fullName} ({q.round}) • {q.matchScore}% match
+                  </p>
+                ))}
+              </div>
+            )}
+
+            <div>
+              <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                Completed Interviews &amp; Feedback Given ({detailData.conductedInterviews?.length || 0})
+              </h4>
+              {(detailData.conductedInterviews || []).length === 0 ? (
+                <p className="text-xs text-slate-400">No completed interviews yet.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {detailData.conductedInterviews.map((iv) => (
+                    <div key={iv._id} className="rounded-xl border border-[#E5E7EB] bg-slate-50/50 p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900">{iv.candidateId?.fullName}</span>
+                        <div className="flex items-center gap-1.5">
+                          <StatusBadge value={iv.round} />
+                          <StatusBadge value={iv.feedback?.verdict || iv.status} />
+                        </div>
+                      </div>
+                      {iv.feedback && (
+                        <p className="mt-1.5 text-slate-700">{iv.feedback.comments}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Actions Performed ({detailData?.auditLogs?.length || 0})
+            </h4>
+            {(detailData?.auditLogs || []).length === 0 ? (
+              <p className="text-xs text-slate-400">No audit actions logged yet.</p>
+            ) : (
+              detailData.auditLogs.map((log) => (
+                <div key={log._id} className="rounded-xl border border-[#E5E7EB] bg-slate-50/60 p-2.5 text-xs">
+                  <p className="font-semibold text-slate-800">{log.summary}</p>
+                  <p className="mt-0.5 text-[10px] text-slate-400">
+                    {log.eventType} • {new Date(log.createdAt).toLocaleString()}
+                  </p>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </Modal>
+
       {/* Delete Confirmation Modal */}
       <Modal
         open={Boolean(deleteTarget)}
@@ -740,15 +1153,18 @@ export default function AdminDashboard() {
         </div>
       </Modal>
 
-      {/* Create Interview Structure Modal */}
+      {/* Create / Edit Interview Structure Modal */}
       <Modal
         open={structureOpen}
-        title="New Interview Structure"
-        subtitle="Define round order and type (TECH or HR). Activate to lock for drive scheduling."
+        title={editingStructureId ? 'Edit Interview Structure' : 'New Interview Structure'}
+        subtitle="Define round order and type (TECH or HR). Drag rounds up or down to reorder."
         maxWidth="max-w-xl"
-        onClose={() => setStructureOpen(false)}
+        onClose={() => {
+          setStructureOpen(false);
+          setEditingStructureId(null);
+        }}
       >
-        <form onSubmit={handleCreateStructure} className="space-y-4">
+        <form onSubmit={handleSaveStructure} className="space-y-4">
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">Structure Name</label>
             <input
@@ -771,67 +1187,114 @@ export default function AdminDashboard() {
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold text-slate-700">Ordered Rounds</label>
+              <label className="text-xs font-semibold text-slate-700">
+                Ordered Rounds <span className="font-normal text-slate-400">(drag to reorder)</span>
+              </label>
               <button type="button" onClick={addDraftRound} className="btn-secondary !px-2.5 !py-1 text-xs">
                 <Plus className="h-3 w-3" />
                 Add Round
               </button>
             </div>
-            {newStructure.rounds.map((round, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-2">
-                <input
-                  className="input-field col-span-4"
-                  placeholder="Code"
-                  value={round.code}
-                  onChange={(e) => {
-                    const next = [...newStructure.rounds];
-                    next[idx] = { ...next[idx], code: e.target.value };
-                    setNewStructure({ ...newStructure, rounds: next });
+            {newStructure.rounds.map((round, idx) => {
+              const isDragging = dragRoundIdx === idx;
+              const isDragOver = dragOverRoundIdx === idx && dragRoundIdx !== idx;
+              return (
+                <div
+                  key={`${idx}-${round.code}`}
+                  draggable
+                  onDragStart={() => setDragRoundIdx(idx)}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (dragOverRoundIdx !== idx) setDragOverRoundIdx(idx);
                   }}
-                  required
-                />
-                <input
-                  className="input-field col-span-4"
-                  placeholder="Round Name"
-                  value={round.name}
-                  onChange={(e) => {
-                    const next = [...newStructure.rounds];
-                    next[idx] = { ...next[idx], name: e.target.value };
-                    setNewStructure({ ...newStructure, rounds: next });
+                  onDragLeave={() => {
+                    if (dragOverRoundIdx === idx) setDragOverRoundIdx(null);
                   }}
-                  required
-                />
-                <select
-                  className="input-field col-span-3"
-                  value={round.type}
-                  onChange={(e) => {
-                    const next = [...newStructure.rounds];
-                    next[idx] = { ...next[idx], type: e.target.value };
-                    setNewStructure({ ...newStructure, rounds: next });
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    handleRoundDrop(idx);
                   }}
+                  onDragEnd={() => {
+                    setDragRoundIdx(null);
+                    setDragOverRoundIdx(null);
+                  }}
+                  className={`flex cursor-grab items-center gap-2 rounded-xl border p-2 transition-all duration-150 active:cursor-grabbing ${
+                    isDragOver
+                      ? 'scale-[1.01] border-dashed border-[#4F46E5] bg-indigo-50/70 ring-2 ring-[#4F46E5]/20'
+                      : isDragging
+                      ? 'border-[#4F46E5] bg-slate-50 opacity-60'
+                      : 'border-[#E5E7EB] bg-white hover:border-slate-300'
+                  }`}
                 >
-                  <option value="TECH">TECH</option>
-                  <option value="HR">HR</option>
-                </select>
-                <button
-                  type="button"
-                  disabled={newStructure.rounds.length <= 1}
-                  onClick={() => removeDraftRound(idx)}
-                  className="col-span-1 flex items-center justify-center rounded-xl border border-[#E5E7EB] text-slate-500 hover:bg-rose-50 hover:text-[#DC2626] disabled:opacity-30"
-                  title="Remove round"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ))}
+                  <div className="flex shrink-0 items-center gap-1 text-slate-400" title="Drag to reorder">
+                    <GripVertical className="h-4 w-4" />
+                    <span className="w-5 text-center text-[11px] font-bold text-slate-500">
+                      #{idx + 1}
+                    </span>
+                  </div>
+                  <div className="grid flex-1 grid-cols-12 gap-2">
+                    <input
+                      className="input-field col-span-4 !py-1.5 text-xs"
+                      placeholder="Code"
+                      value={round.code}
+                      onChange={(e) => {
+                        const next = [...newStructure.rounds];
+                        next[idx] = { ...next[idx], code: e.target.value };
+                        setNewStructure({ ...newStructure, rounds: next });
+                      }}
+                      required
+                    />
+                    <input
+                      className="input-field col-span-4 !py-1.5 text-xs"
+                      placeholder="Round Name"
+                      value={round.name}
+                      onChange={(e) => {
+                        const next = [...newStructure.rounds];
+                        next[idx] = { ...next[idx], name: e.target.value };
+                        setNewStructure({ ...newStructure, rounds: next });
+                      }}
+                      required
+                    />
+                    <select
+                      className="input-field col-span-4 !py-1.5 text-xs"
+                      value={round.type}
+                      onChange={(e) => {
+                        const next = [...newStructure.rounds];
+                        next[idx] = { ...next[idx], type: e.target.value };
+                        setNewStructure({ ...newStructure, rounds: next });
+                      }}
+                    >
+                      <option value="TECH">TECH</option>
+                      <option value="HR">HR</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={newStructure.rounds.length <= 1}
+                    onClick={() => removeDraftRound(idx)}
+                    className="flex shrink-0 items-center justify-center rounded-lg border border-[#E5E7EB] p-1.5 text-slate-500 transition hover:border-rose-200 hover:bg-rose-50 hover:text-[#DC2626] disabled:opacity-30"
+                    title="Remove round"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setStructureOpen(false)} className="btn-secondary">
+            <button
+              type="button"
+              onClick={() => {
+                setStructureOpen(false);
+                setEditingStructureId(null);
+              }}
+              className="btn-secondary"
+            >
               Cancel
             </button>
             <button type="submit" className="btn-primary">
-              Save Draft Structure
+              {editingStructureId ? 'Save Changes' : 'Save Draft Structure'}
             </button>
           </div>
         </form>

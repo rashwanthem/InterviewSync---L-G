@@ -116,8 +116,13 @@ async function getCandidateRoutingByUserId(userId) {
     throw new NotFoundError('Candidate profile not found');
   }
 
-  const rawTimeline = await RoundLog.find({ candidateId: candidate._id })
-    .sort({ createdAt: -1 })
+  const completedInterviews = await Interview.find({
+    candidateId: candidate._id,
+    status: 'COMPLETED',
+  })
+    .populate('interviewerId', 'fullName')
+    .populate('panelMembers.interviewerId', 'fullName')
+    .sort({ endedAt: 1, createdAt: 1 })
     .lean();
 
   const isReleased = candidate.resultVisibility === RESULT_VISIBILITY.RELEASED;
@@ -131,7 +136,49 @@ async function getCandidateRoutingByUserId(userId) {
     Boolean(assignedInterview) &&
     assignedInterview.assignmentStatus === ASSIGNMENT_STATUS.PENDING_INTERVIEWER_ACCEPTANCE;
 
-  // Mask final selection/rejection outcomes and feedback verdicts until HR explicitly releases results.
+  // If HR matched the candidate to a next round AND that interviewer accepted,
+  // the candidate implicitly knows they cleared the prior completed round(s).
+  const hasAcceptedNextRound =
+    Boolean(assignedInterview) &&
+    !awaitingConfirmation &&
+    (assignedInterview.assignmentStatus === ASSIGNMENT_STATUS.ACCEPTED ||
+      assignedInterview.status === 'IN_PROGRESS');
+
+  const completedRounds = completedInterviews.map((interview) => {
+    const namesSet = new Set();
+    if (interview.interviewerId?.fullName) {
+      namesSet.add(interview.interviewerId.fullName);
+    }
+    for (const pm of interview.panelMembers || []) {
+      if (pm.interviewerId?.fullName) {
+        namesSet.add(pm.interviewerId.fullName);
+      }
+    }
+
+    const canRevealThisRound = isReleased || hasAcceptedNextRound;
+    return {
+      id: interview._id.toString(),
+      round: interview.round,
+      interviewers: Array.from(namesSet),
+      result: canRevealThisRound
+        ? interview.feedback?.verdict || 'COMPLETED'
+        : 'PENDING_HR_RELEASE',
+      feedback:
+        isReleased && interview.feedback
+          ? {
+              comments: interview.feedback.comments,
+              strengths: interview.feedback.strengths || '',
+              concerns: interview.feedback.concerns || '',
+              technicalScore: interview.feedback.technicalScore,
+              communicationScore: interview.feedback.communicationScore,
+              problemSolvingScore: interview.feedback.problemSolvingScore,
+            }
+          : null,
+      completedAt: interview.endedAt || interview.updatedAt,
+    };
+  });
+
+  // Mask final selection/rejection outcomes until HR explicitly releases results.
   const sanitizedCandidate = {
     ...candidate,
     resultVisibility: candidate.resultVisibility || RESULT_VISIBILITY.HIDDEN,
@@ -148,22 +195,9 @@ async function getCandidateRoutingByUserId(userId) {
     assignedInterviewId: awaitingConfirmation ? null : assignedInterview,
   };
 
-  const timeline = isReleased
-    ? rawTimeline
-    : rawTimeline.map((log) =>
-        log.eventType === 'FEEDBACK_SUBMITTED'
-          ? {
-              ...log,
-              verdict: '',
-              summary: `${log.round} evaluation completed — result pending HR release.`,
-              metadata: {},
-            }
-          : log
-      );
-
   return {
     candidate: sanitizedCandidate,
-    timeline,
+    completedRounds,
   };
 }
 

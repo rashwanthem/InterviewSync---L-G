@@ -9,6 +9,7 @@ const {
   reasonSchema,
   resultVisibilitySchema,
   addPanelMemberSchema,
+  queueForInterviewerSchema,
 } = require('../validators/schemas');
 const CandidateProfile = require('../models/CandidateProfile');
 const Interview = require('../models/Interview');
@@ -24,6 +25,9 @@ const {
   requeueCandidate,
   listInterviews,
   addPanelMember,
+  removePanelMember,
+  queueCandidateForInterviewer,
+  unqueueCandidateFromInterviewer,
 } = require('../services/bookingService');
 const { listCandidates } = require('../services/candidateService');
 const { listInterviewers } = require('../services/interviewerService');
@@ -120,11 +124,45 @@ router.post(
 );
 
 router.post(
+  '/interviews/queue',
+  validate(queueForInterviewerSchema),
+  asyncHandler(async (req, res) => {
+    const data = await queueCandidateForInterviewer({
+      ...req.body,
+      approvedBy: req.user,
+    });
+    res.status(201).json({ success: true, data });
+  })
+);
+
+router.delete(
+  '/interviews/queue/:interviewId',
+  validateObjectId('interviewId'),
+  asyncHandler(async (req, res) => {
+    const data = await unqueueCandidateFromInterviewer(req.params.interviewId, req.user);
+    res.json({ success: true, data });
+  })
+);
+
+router.post(
   '/interviews/:interviewId/panel',
   validateObjectId('interviewId'),
   validate(addPanelMemberSchema),
   asyncHandler(async (req, res) => {
     const data = await addPanelMember(req.params.interviewId, req.body.interviewerId, req.user);
+    res.json({ success: true, data });
+  })
+);
+
+router.delete(
+  '/interviews/:interviewId/panel/:interviewerId',
+  validateObjectId('interviewId', 'interviewerId'),
+  asyncHandler(async (req, res) => {
+    const data = await removePanelMember(
+      req.params.interviewId,
+      req.params.interviewerId,
+      req.user
+    );
     res.json({ success: true, data });
   })
 );

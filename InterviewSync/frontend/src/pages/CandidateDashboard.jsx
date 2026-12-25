@@ -4,20 +4,17 @@ import {
   Clock,
   Save,
   RefreshCw,
-  Sparkles,
   CheckCircle2,
   AlertTriangle,
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import StatusBadge from '../components/StatusBadge';
 import CandidateLinks from '../components/CandidateLinks';
-import FeedbackTimeline from '../components/FeedbackTimeline';
 import { apiRequest } from '../api/client';
 
 export default function CandidateDashboard() {
   const [candidate, setCandidate] = useState(null);
-  const [timeline, setTimeline] = useState([]);
-  const [waitPrediction, setWaitPrediction] = useState(null);
+  const [completedRounds, setCompletedRounds] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState('');
@@ -41,7 +38,7 @@ export default function CandidateDashboard() {
       const data = await apiRequest('/candidates/me/routing');
       const cand = data.candidate;
       setCandidate(cand);
-      setTimeline(data.timeline || []);
+      setCompletedRounds(data.completedRounds || []);
       setForm({
         fullName: cand.fullName || '',
         phone: cand.phone || '',
@@ -53,9 +50,6 @@ export default function CandidateDashboard() {
         github: cand.links?.github || '',
         portfolio: cand.links?.portfolio || '',
       });
-
-      const waitData = await apiRequest(`/ai/wait-time/${cand._id}`).catch(() => null);
-      setWaitPrediction(waitData);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -244,12 +238,6 @@ export default function CandidateDashboard() {
           <p className="mt-1 text-3xl font-extrabold text-slate-900">
             {candidate?.queuePosition ? `#${candidate.queuePosition}` : '—'}
           </p>
-          {waitPrediction && candidate?.status === 'WAITING' && (
-            <p className="mt-1 flex items-center gap-1 text-xs text-indigo-700">
-              <Sparkles className="h-3 w-3" />
-              Est. wait: {waitPrediction.rangeLabel}
-            </p>
-          )}
         </div>
 
         <div className="card p-5">
@@ -380,26 +368,59 @@ export default function CandidateDashboard() {
           </form>
         </div>
 
-        {/* Live routing timeline & wait-time predictor */}
+        {/* Completed Rounds, Results & Released Feedback */}
         <div className="space-y-6">
           <div className="card p-5">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <Clock className="h-4 w-4 text-brand-600" />
-              Wait-Time Predictor
-              <span className="ml-auto rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-                {waitPrediction?.mode || 'stub'}
-              </span>
-            </div>
-            <p className="mt-2 text-xs leading-relaxed text-slate-600">
-              {candidate?.status === 'WAITING' && waitPrediction
-                ? `Estimated wait is ${waitPrediction.rangeLabel} based on ${waitPrediction.queueAhead} candidate(s) ahead and ${waitPrediction.eligiblePanels} active panel(s) for ${candidate.currentRound}.`
-                : `Wait timer is inactive while your status is ${candidate?.status}.`}
-            </p>
-          </div>
-
-          <div className="card p-5">
-            <h3 className="mb-3 text-sm font-bold text-slate-900">Your Drive Timeline</h3>
-            <FeedbackTimeline roundLogs={timeline} />
+            <h3 className="mb-3 text-sm font-bold text-slate-900">
+              Your Rounds &amp; Results
+            </h3>
+            {completedRounds.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-[#E5E7EB] p-4 text-center text-xs text-slate-500">
+                No rounds completed yet.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {completedRounds.map((round) => (
+                  <div
+                    key={round.id}
+                    className="rounded-xl border border-[#E5E7EB] bg-slate-50/60 p-3.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <StatusBadge value={round.round} />
+                      <StatusBadge value={round.result} />
+                    </div>
+                    <p className="mt-2 text-xs text-slate-600">
+                      <span className="font-semibold text-slate-800">Interviewer(s):</span>{' '}
+                      {(round.interviewers || []).length > 0
+                        ? round.interviewers.join(', ')
+                        : 'Assigned Panel'}
+                    </p>
+                    {round.feedback && (
+                      <div className="mt-2.5 space-y-1.5 border-t border-[#E5E7EB] pt-2.5 text-xs text-slate-700">
+                        <div className="flex flex-wrap gap-3 font-semibold text-slate-600">
+                          <span>Tech: {round.feedback.technicalScore}/5</span>
+                          <span>Comm: {round.feedback.communicationScore}/5</span>
+                          <span>PS: {round.feedback.problemSolvingScore}/5</span>
+                        </div>
+                        <p className="text-slate-800">{round.feedback.comments}</p>
+                        {round.feedback.strengths && (
+                          <p className="text-[#059669]">
+                            <span className="font-semibold">Strengths:</span>{' '}
+                            {round.feedback.strengths}
+                          </p>
+                        )}
+                        {round.feedback.concerns && (
+                          <p className="text-[#D97706]">
+                            <span className="font-semibold">Areas to improve:</span>{' '}
+                            {round.feedback.concerns}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

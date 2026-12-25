@@ -184,6 +184,11 @@ const addPanelMemberSchema = z.object({
   interviewerId: z.string().trim().min(1, 'Interviewer ID is required.'),
 });
 
+const queueForInterviewerSchema = z.object({
+  candidateId: z.string().trim().min(1, 'Candidate ID is required.'),
+  interviewerId: z.string().trim().min(1, 'Interviewer ID is required.'),
+});
+
 const createConferenceRoomSchema = z.object({
   name: z.string().trim().min(2, 'Conference room name must be at least 2 characters.').max(80),
   code: z.string().trim().min(2, 'Room code must be at least 2 characters.').max(20),
@@ -214,4 +219,5 @@ module.exports = {
   resultVisibilitySchema,
   rejectAssignmentSchema,
   addPanelMemberSchema,
+  queueForInterviewerSchema,
 };

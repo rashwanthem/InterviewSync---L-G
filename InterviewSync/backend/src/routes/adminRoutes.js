@@ -7,6 +7,7 @@ const { ROLES } = require('../constants/domain');
 const { adminCreateUserSchema, adminUpdateUserSchema } = require('../validators/schemas');
 const {
   listUsers,
+  getUserDetailsForAdmin,
   createUserByAdmin,
   updateUserByAdmin,
   deleteUserByAdmin,
@@ -20,8 +21,17 @@ router.use(requireAuth, authorizeRoles(ROLES.ADMIN));
 
 router.get(
   '/users',
-  asyncHandler(async (_req, res) => {
-    const data = await listUsers();
+  asyncHandler(async (req, res) => {
+    const data = await listUsers(req.user._id);
+    res.json({ success: true, data });
+  })
+);
+
+router.get(
+  '/users/:userId/details',
+  validateObjectId('userId'),
+  asyncHandler(async (req, res) => {
+    const data = await getUserDetailsForAdmin(req.params.userId);
     res.json({ success: true, data });
   })
 );

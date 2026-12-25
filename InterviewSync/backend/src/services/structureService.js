@@ -51,11 +51,6 @@ async function updateStructure(structureId, payload) {
   if (!structure) {
     throw new NotFoundError('Interview structure not found');
   }
-  if (structure.isLocked) {
-    throw new ConflictError(
-      'Cannot modify a locked/active interview structure. Create a new draft instead.'
-    );
-  }
 
   structure.name = payload.name;
   structure.description = payload.description || '';
@@ -70,6 +65,7 @@ async function activateStructure(structureId) {
     throw new NotFoundError('Interview structure not found');
   }
 
+  // Deactivate all other structures first so the partial unique index guarantees only one is active.
   await InterviewStructure.updateMany(
     { _id: { $ne: structure._id }, isActive: true },
     { $set: { isActive: false } }
@@ -78,6 +74,18 @@ async function activateStructure(structureId) {
   structure.isActive = true;
   structure.isLocked = true;
   structure.activatedAt = new Date();
+  await structure.save();
+
+  return structure.toObject();
+}
+
+async function deactivateStructure(structureId) {
+  const structure = await InterviewStructure.findById(structureId);
+  if (!structure) {
+    throw new NotFoundError('Interview structure not found');
+  }
+
+  structure.isActive = false;
   await structure.save();
 
   return structure.toObject();
@@ -95,11 +103,31 @@ function getNextRoundFromStructure(structure, currentRoundCode) {
   return sorted[idx + 1].code;
 }
 
+function getRoundTypeFromStructure(structure, roundCode) {
+  if (structure && Array.isArray(structure.rounds)) {
+    const match = structure.rounds.find((r) => r.code === roundCode);
+    if (match) return match.type;
+  }
+  return roundCode === 'GENERAL_HR' ? 'HR' : 'TECH';
+}
+
+function isInterviewerEligibleForRound(interviewer, roundCode, roundType) {
+  const rounds = interviewer?.eligibleRounds || [];
+  if (!rounds.includes(roundCode)) return false;
+  if (roundType === 'HR') {
+    return rounds.includes('GENERAL_HR');
+  }
+  return rounds.some((r) => r === 'TECH_1' || r === 'TECH_2');
+}
+
 module.exports = {
   getActiveStructure,
   listStructures,
   createStructure,
   updateStructure,
   activateStructure,
+  deactivateStructure,
   getNextRoundFromStructure,
+  getRoundTypeFromStructure,
+  isInterviewerEligibleForRound,
 };

@@ -60,7 +60,7 @@ const interviewSchema = new mongoose.Schema(
     slotId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'AvailabilitySlot',
-      required: true,
+      default: null,
     },
     roomId: {
       type: mongoose.Schema.Types.ObjectId,

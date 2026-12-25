@@ -32,9 +32,10 @@ async function countActiveAdmins(excludeUserId = null) {
   return User.countDocuments(query);
 }
 
-async function listUsers() {
+async function listUsers(excludeUserId = null) {
+  const userQuery = excludeUserId ? { _id: { $ne: excludeUserId } } : {};
   const [users, candidates, interviewers] = await Promise.all([
-    User.find().sort({ role: 1, createdAt: -1 }).lean(),
+    User.find(userQuery).sort({ role: 1, createdAt: -1 }).lean(),
     CandidateProfile.find()
       .select('userId isDuplicateFlag duplicateReasons currentRound status')
       .lean(),
@@ -321,6 +322,88 @@ async function deleteUserByAdmin(targetUserId, actor) {
   return result;
 }
 
+async function getUserDetailsForAdmin(targetUserId) {
+  const user = await User.findById(targetUserId).lean();
+  if (!user) {
+    throw new NotFoundError('User not found');
+  }
+
+  const base = sanitizeUser(user);
+
+  if (user.role === ROLES.CANDIDATE) {
+    const profile = await CandidateProfile.findOne({ userId: user._id })
+      .populate('assignedRoomId', 'name code floor cabin roomType')
+      .lean();
+
+    if (!profile) {
+      return { user: base, profile: null, interviews: [], queuedFor: [], auditLogs: [] };
+    }
+
+    const [interviews, auditLogs] = await Promise.all([
+      Interview.find({ candidateId: profile._id })
+        .populate('interviewerId', 'fullName email floor cabin')
+        .populate('panelMembers.interviewerId', 'fullName email')
+        .populate('roomId', 'name code floor cabin roomType')
+        .sort({ createdAt: -1 })
+        .lean(),
+      RoundLog.find({ candidateId: profile._id })
+        .sort({ createdAt: -1 })
+        .limit(40)
+        .lean(),
+    ]);
+
+    return {
+      user: base,
+      profile,
+      interviews,
+      queuedFor: interviews.filter((i) => i.status === INTERVIEW_STATUS.QUEUED),
+      auditLogs,
+    };
+  }
+
+  if (user.role === ROLES.INTERVIEWER) {
+    const profile = await InterviewerProfile.findOne({ userId: user._id }).lean();
+    if (!profile) {
+      return { user: base, profile: null, slots: [], interviews: [], queuedCandidates: [] };
+    }
+
+    const [slots, interviews] = await Promise.all([
+      AvailabilitySlot.find({ interviewerId: profile._id }).sort({ startTime: 1 }).lean(),
+      Interview.find({
+        $or: [{ interviewerId: profile._id }, { 'panelMembers.interviewerId': profile._id }],
+      })
+        .populate('candidateId', 'fullName email currentRound status primaryTechStack')
+        .populate('roomId', 'name code floor cabin roomType')
+        .sort({ createdAt: -1 })
+        .lean(),
+    ]);
+
+    return {
+      user: base,
+      profile,
+      slots,
+      activeInterviews: interviews.filter((i) =>
+        [INTERVIEW_STATUS.SCHEDULED, INTERVIEW_STATUS.IN_PROGRESS].includes(i.status)
+      ),
+      queuedCandidates: interviews
+        .filter((i) => i.status === INTERVIEW_STATUS.QUEUED)
+        .sort((a, b) => (a.roomQueuePosition || 0) - (b.roomQueuePosition || 0)),
+      conductedInterviews: interviews.filter((i) => i.status === INTERVIEW_STATUS.COMPLETED),
+      allInterviews: interviews,
+    };
+  }
+
+  const auditLogs = await RoundLog.find({ actorName: user.name })
+    .sort({ createdAt: -1 })
+    .limit(50)
+    .lean();
+
+  return {
+    user: base,
+    auditLogs,
+  };
+}
+
 async function listAuditLogs(limit = 50) {
   return RoundLog.find()
     .sort({ createdAt: -1 })
@@ -330,6 +413,7 @@ async function listAuditLogs(limit = 50) {
 
 module.exports = {
   listUsers,
+  getUserDetailsForAdmin,
   createUserByAdmin,
   updateUserByAdmin,
   deleteUserByAdmin,

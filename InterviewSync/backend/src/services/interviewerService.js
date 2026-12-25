@@ -24,41 +24,50 @@ async function getInterviewerDashboard(userId) {
     throw new NotFoundError('Interviewer profile not found');
   }
 
-  const [slots, activeInterviews, completedInterviews] = await Promise.all([
-    AvailabilitySlot.find({ interviewerId: profile._id })
-      .sort({ startTime: 1 })
-      .lean(),
-    Interview.find({
-      $or: [
-        { interviewerId: profile._id },
-        { 'panelMembers.interviewerId': profile._id },
-      ],
-      status: { $in: [INTERVIEW_STATUS.SCHEDULED, INTERVIEW_STATUS.IN_PROGRESS] },
-    })
-      .populate(
-        'candidateId',
-        'fullName email phone primaryTechStack secondaryTechStack experienceYears links currentRound status notes'
-      )
-      .populate('roomId', 'name code floor cabin roomType status')
-      .populate('slotId', 'label startTime endTime status')
-      .populate('panelMembers.interviewerId', 'fullName email floor cabin')
-      .sort({ scheduledAt: 1 })
-      .lean(),
-    Interview.find({
-      interviewerId: profile._id,
-      status: { $in: [INTERVIEW_STATUS.COMPLETED, INTERVIEW_STATUS.NO_SHOW, INTERVIEW_STATUS.DELAYED, INTERVIEW_STATUS.CANCELLED_EMERGENCY] },
-    })
-      .populate('candidateId', 'fullName email primaryTechStack currentRound status')
-      .populate('roomId', 'name code floor cabin')
-      .sort({ endedAt: -1 })
-      .limit(15)
-      .lean(),
-  ]);
+  const [slots, activeInterviews, myQueuedInterviews, completedInterviews] =
+    await Promise.all([
+      AvailabilitySlot.find({ interviewerId: profile._id })
+        .sort({ startTime: 1 })
+        .lean(),
+      Interview.find({
+        $or: [
+          { interviewerId: profile._id },
+          { 'panelMembers.interviewerId': profile._id },
+        ],
+        status: { $in: [INTERVIEW_STATUS.SCHEDULED, INTERVIEW_STATUS.IN_PROGRESS] },
+      })
+        .populate(
+          'candidateId',
+          'fullName email phone primaryTechStack secondaryTechStack experienceYears links currentRound status notes'
+        )
+        .populate('roomId', 'name code floor cabin roomType status')
+        .populate('slotId', 'label startTime endTime status')
+        .populate('panelMembers.interviewerId', 'fullName email floor cabin')
+        .sort({ scheduledAt: 1 })
+        .lean(),
+      Interview.find({
+        interviewerId: profile._id,
+        status: INTERVIEW_STATUS.QUEUED,
+      })
+        .populate('candidateId', 'fullName email primaryTechStack currentRound status')
+        .sort({ roomQueuePosition: 1, createdAt: 1 })
+        .lean(),
+      Interview.find({
+        interviewerId: profile._id,
+        status: { $in: [INTERVIEW_STATUS.COMPLETED, INTERVIEW_STATUS.NO_SHOW, INTERVIEW_STATUS.DELAYED, INTERVIEW_STATUS.CANCELLED_EMERGENCY] },
+      })
+        .populate('candidateId', 'fullName email primaryTechStack currentRound status')
+        .populate('roomId', 'name code floor cabin')
+        .sort({ endedAt: -1 })
+        .limit(15)
+        .lean(),
+    ]);
 
   return {
     profile,
     slots,
     activeInterviews,
+    myQueuedInterviews,
     completedInterviews,
   };
 }

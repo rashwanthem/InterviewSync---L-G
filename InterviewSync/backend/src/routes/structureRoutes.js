@@ -11,6 +11,7 @@ const {
   createStructure,
   updateStructure,
   activateStructure,
+  deactivateStructure,
 } = require('../services/structureService');
 
 const router = express.Router();
@@ -64,6 +65,16 @@ router.post(
   validateObjectId('structureId'),
   asyncHandler(async (req, res) => {
     const data = await activateStructure(req.params.structureId);
+    res.json({ success: true, data });
+  })
+);
+
+router.post(
+  '/:structureId/deactivate',
+  authorizeRoles(ROLES.ADMIN),
+  validateObjectId('structureId'),
+  asyncHandler(async (req, res) => {
+    const data = await deactivateStructure(req.params.structureId);
     res.json({ success: true, data });
   })
 );

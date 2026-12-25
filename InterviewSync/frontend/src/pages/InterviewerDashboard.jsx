@@ -3,7 +3,6 @@ import {
   Lock,
   Unlock,
   Plus,
-  Play,
   AlertOctagon,
   CheckCircle2,
   MapPin,
@@ -29,7 +28,7 @@ export default function InterviewerDashboard() {
   const [toast, setToast] = useState('');
 
   // Slot creation
-  const [newSlot, setNewSlot] = useState({ label: '', startTime: '14:00', endTime: '15:30' });
+  const [newSlot, setNewSlot] = useState({ startTime: '14:00', endTime: '15:30' });
 
   // Profile editor
   const [profileForm, setProfileForm] = useState({
@@ -114,8 +113,15 @@ export default function InterviewerDashboard() {
   const handleCreateSlot = async (e) => {
     e.preventDefault();
     try {
-      await apiRequest('/interviewers/me/slots', { method: 'POST', body: newSlot });
-      setNewSlot({ label: '', startTime: '14:00', endTime: '15:30' });
+      await apiRequest('/interviewers/me/slots', {
+        method: 'POST',
+        body: {
+          label: `${newSlot.startTime} - ${newSlot.endTime}`,
+          startTime: newSlot.startTime,
+          endTime: newSlot.endTime,
+        },
+      });
+      setNewSlot({ startTime: '14:00', endTime: '15:30' });
       notify('New availability window added and locked as available.');
       loadDashboard();
     } catch (err) {
@@ -173,7 +179,7 @@ export default function InterviewerDashboard() {
     setError('');
     try {
       await apiRequest(`/interviewers/interviews/${interviewId}/accept`, { method: 'POST' });
-      notify('Assignment accepted. Floor and cabin routing are now visible to the candidate.');
+      notify('Assignment accepted — interview round has started automatically.');
       loadDashboard();
     } catch (err) {
       setError(err.message);
@@ -498,16 +504,6 @@ export default function InterviewerDashboard() {
                           </>
                         ) : (
                           <>
-                            {interview.status === 'SCHEDULED' && (
-                              <button
-                                type="button"
-                                onClick={() => handleStartRound(interview._id)}
-                                className="btn-secondary !py-1.5 text-xs"
-                              >
-                                <Play className="h-3.5 w-3.5" />
-                                Start Round
-                              </button>
-                            )}
                             <button
                               type="button"
                               onClick={() => {
@@ -571,6 +567,36 @@ export default function InterviewerDashboard() {
               </div>
             )}
           </section>
+
+          {/* Candidates Queued Specifically for This Interviewer */}
+          {(dashboard?.myQueuedInterviews || []).length > 0 && (
+            <section className="rounded-2xl border border-blue-200 bg-blue-50/50 p-4">
+              <p className="mb-2.5 text-xs font-bold uppercase tracking-wider text-blue-700">
+                Queued for You ({dashboard.myQueuedInterviews.length})
+              </p>
+              <div className="space-y-2">
+                {dashboard.myQueuedInterviews.map((q) => (
+                  <div
+                    key={q._id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-100 bg-white px-3.5 py-2.5 text-sm"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-lg bg-blue-100 px-2 py-0.5 text-xs font-extrabold text-blue-700">
+                        #{q.roomQueuePosition}
+                      </span>
+                      <span className="font-bold text-slate-900">
+                        {q.candidateId?.fullName}
+                      </span>
+                      <StatusBadge value={q.round} />
+                    </div>
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-[#059669]">
+                      {q.matchScore}% match
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           {/* Collaborative Conference Rooms */}
           <section className="space-y-3">
@@ -801,28 +827,31 @@ export default function InterviewerDashboard() {
 
             <form onSubmit={handleCreateSlot} className="mt-4 space-y-2.5 border-t border-slate-100 pt-4">
               <p className="text-xs font-semibold text-slate-700">Add Window</p>
-              <input
-                className="input-field"
-                placeholder="e.g., Afternoon Block C"
-                value={newSlot.label}
-                onChange={(e) => setNewSlot({ ...newSlot, label: e.target.value })}
-                required
-              />
               <div className="grid grid-cols-2 gap-2">
-                <input
-                  className="input-field"
-                  value={newSlot.startTime}
-                  onChange={(e) => setNewSlot({ ...newSlot, startTime: e.target.value })}
-                  placeholder="14:00"
-                  required
-                />
-                <input
-                  className="input-field"
-                  value={newSlot.endTime}
-                  onChange={(e) => setNewSlot({ ...newSlot, endTime: e.target.value })}
-                  placeholder="15:30"
-                  required
-                />
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    Start Time
+                  </label>
+                  <input
+                    type="time"
+                    className="input-field cursor-pointer"
+                    value={newSlot.startTime}
+                    onChange={(e) => setNewSlot({ ...newSlot, startTime: e.target.value })}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    End Time
+                  </label>
+                  <input
+                    type="time"
+                    className="input-field cursor-pointer"
+                    value={newSlot.endTime}
+                    onChange={(e) => setNewSlot({ ...newSlot, endTime: e.target.value })}
+                    required
+                  />
+                </div>
               </div>
               <button type="submit" className="btn-secondary w-full !py-1.5 text-xs">
                 <Plus className="h-3.5 w-3.5" />

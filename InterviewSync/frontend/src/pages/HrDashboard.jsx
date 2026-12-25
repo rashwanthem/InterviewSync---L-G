@@ -22,10 +22,24 @@ import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
 import FeedbackTimeline from '../components/FeedbackTimeline';
 import CandidateLinks from '../components/CandidateLinks';
+import CoInterviewerPicker from '../components/CoInterviewerPicker';
 import { apiRequest } from '../api/client';
 
 function normalizeSkill(skill) {
   return String(skill || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function getRoundType(structure, roundCode) {
+  const match = structure?.rounds?.find((r) => r.code === roundCode);
+  if (match) return match.type;
+  return roundCode === 'GENERAL_HR' ? 'HR' : 'TECH';
+}
+
+function isInterviewerTypeEligible(interviewer, roundCode, roundType) {
+  const rounds = interviewer?.eligibleRounds || [];
+  if (!rounds.includes(roundCode)) return false;
+  if (roundType === 'HR') return rounds.includes('GENERAL_HR');
+  return rounds.some((r) => r === 'TECH_1' || r === 'TECH_2');
 }
 
 /**
@@ -107,10 +121,15 @@ export default function HrDashboard() {
   const [draggedCandidate, setDraggedCandidate] = useState(null);
   const [dragOverInterviewerId, setDragOverInterviewerId] = useState('');
 
-  // Click-and-hold (long-press) interviewer picker popup
+  // Click-and-hold (long-press) interviewer picker popup (on candidate)
   const holdTimerRef = useRef(null);
   const [holdCandidate, setHoldCandidate] = useState(null);
   const [holdingId, setHoldingId] = useState('');
+
+  // Click-and-hold (long-press) candidate picker popup (on interviewer card)
+  const ivHoldTimerRef = useRef(null);
+  const [holdInterviewer, setHoldInterviewer] = useState(null);
+  const [holdingIvId, setHoldingIvId] = useState('');
 
   // History modal
   const [historyData, setHistoryData] = useState(null);
@@ -180,6 +199,43 @@ export default function HrDashboard() {
     return map;
   }, [activeInterviews]);
 
+  const queuedByInterviewerId = useMemo(() => {
+    const map = new Map();
+    for (const interview of overview.interviews) {
+      if (interview.status === 'QUEUED') {
+        const id = interview.interviewerId?._id || interview.interviewerId;
+        if (!id) continue;
+        const key = String(id);
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push(interview);
+      }
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => (a.roomQueuePosition || 0) - (b.roomQueuePosition || 0));
+    }
+    return map;
+  }, [overview.interviews]);
+
+  const queuedCandidateIds = useMemo(() => {
+    const set = new Set();
+    for (const interview of overview.interviews) {
+      if (interview.status === 'QUEUED') {
+        const candId = interview.candidateId?._id || interview.candidateId;
+        if (candId) set.add(String(candId));
+      }
+    }
+    return set;
+  }, [overview.interviews]);
+
+  // Only truly unmapped candidates (not assigned and not already queued for any interviewer).
+  const unmappedWaitingCandidates = useMemo(
+    () =>
+      waitingCandidates.filter(
+        (c) => !c.assignedInterviewId && !queuedCandidateIds.has(String(c._id))
+      ),
+    [waitingCandidates, queuedCandidateIds]
+  );
+
   const candidatesWithFeedback = useMemo(() => {
     const set = new Set();
     for (const interview of overview.interviews) {
@@ -203,6 +259,48 @@ export default function HrDashboard() {
     },
     [availableRooms]
   );
+
+  const handleUnqueueFromInterviewer = async (queuedInterview) => {
+    const key = `unqueue-${queuedInterview._id}`;
+    setBusyKey(key);
+    setError('');
+    try {
+      await apiRequest(`/hr/interviews/queue/${queuedInterview._id}`, {
+        method: 'DELETE',
+      });
+      notify(
+        `Removed ${queuedInterview.candidateId?.fullName || 'candidate'} from queue.`
+      );
+      loadOverview();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const handleQueueForInterviewer = async (candidate, interviewer) => {
+    const key = `queue-${interviewer._id}-${candidate._id}`;
+    setBusyKey(key);
+    setError('');
+    try {
+      const queued = await apiRequest('/hr/interviews/queue', {
+        method: 'POST',
+        body: {
+          candidateId: candidate._id,
+          interviewerId: interviewer._id,
+        },
+      });
+      notify(
+        `Added ${candidate.fullName} to ${interviewer.fullName}'s queue (#${queued.roomQueuePosition}).`
+      );
+      loadOverview();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyKey('');
+    }
+  };
 
   const handleQuickAssign = async ({ candidate, interviewer, slot, room, matchPercentage }) => {
     const key = `${interviewer._id}-${candidate._id}`;
@@ -253,7 +351,32 @@ export default function HrDashboard() {
     setHoldingId('');
   };
 
-  useEffect(() => () => cancelHold(), []);
+  const startHoldInterviewer = (e, interviewer) => {
+    // Do not trigger card long-press when interacting with nested buttons, links, selects, or draggable candidates.
+    if (e.target.closest('button, select, input, a, [draggable="true"]')) return;
+    cancelHoldInterviewer();
+    setHoldingIvId(interviewer._id);
+    ivHoldTimerRef.current = setTimeout(() => {
+      setHoldingIvId('');
+      setHoldInterviewer(interviewer);
+    }, 450);
+  };
+
+  const cancelHoldInterviewer = () => {
+    if (ivHoldTimerRef.current) {
+      clearTimeout(ivHoldTimerRef.current);
+      ivHoldTimerRef.current = null;
+    }
+    setHoldingIvId('');
+  };
+
+  useEffect(
+    () => () => {
+      cancelHold();
+      cancelHoldInterviewer();
+    },
+    []
+  );
 
   const handleDragEndCandidate = () => {
     setDraggedCandidate(null);
@@ -283,14 +406,23 @@ export default function HrDashboard() {
       setError('Cannot assign candidate: no active interview structure is set by Admin.');
       return;
     }
-    if (visualKey !== 'FREE' || openSlots.length === 0) {
-      setError(`${interviewer.fullName} is not currently free to accept a candidate.`);
+
+    const candRoundType = getRoundType(activeStructure, candidate.currentRound);
+    if (!isInterviewerTypeEligible(interviewer, candidate.currentRound, candRoundType)) {
+      setError(
+        `Round type mismatch: ${candidate.fullName} is in a ${candRoundType} round (${candidate.currentRound}) and can only be assigned to a ${candRoundType} interviewer.`
+      );
       return;
     }
-    if (!interviewer.eligibleRounds.includes(candidate.currentRound)) {
-      setError(
-        `${interviewer.fullName} is not eligible for ${candidate.currentRound}.`
-      );
+
+    // Ongoing interviewer -> automatically add dropped candidate to their FIFO queue.
+    if (visualKey === 'ONGOING') {
+      await handleQueueForInterviewer(candidate, interviewer);
+      return;
+    }
+
+    if (visualKey !== 'FREE' || openSlots.length === 0) {
+      setError(`${interviewer.fullName} is not currently free to accept a candidate.`);
       return;
     }
     if (!assignedRoom) {
@@ -403,7 +535,20 @@ export default function HrDashboard() {
         body: { interviewerId },
       });
       setPanelChoice((prev) => ({ ...prev, [interviewId]: '' }));
-      notify('Added co-interviewer to conference panel (pending their acceptance).');
+      notify('Added co-interviewer (marked unavailable until panel ends or removed).');
+      loadOverview();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleRemovePanelMember = async (interviewId, interviewerId, name) => {
+    setError('');
+    try {
+      await apiRequest(`/hr/interviews/${interviewId}/panel/${interviewerId}`, {
+        method: 'DELETE',
+      });
+      notify(`Removed ${name || 'co-interviewer'} from panel (now free & available).`);
       loadOverview();
     } catch (err) {
       setError(err.message);
@@ -564,19 +709,19 @@ export default function HrDashboard() {
         <div className="card p-10 text-center text-sm text-slate-500">Loading drive board...</div>
       ) : activeTab === 'board' ? (
         <div className="space-y-5">
-          {/* Draggable Waiting Queue Tray */}
-          {waitingCandidates.length > 0 && (
+          {/* Draggable Waiting Queue Tray (unmapped candidates only) */}
+          {unmappedWaitingCandidates.length > 0 && (
             <div className="rounded-2xl border border-[#E5E7EB] bg-slate-50/70 p-4">
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-bold uppercase tracking-wider text-slate-600">
                   Drag onto a Green Card — or Click &amp; Hold a Candidate for Quick Match Popup
                 </p>
                 <span className="text-[11px] text-slate-500">
-                  {waitingCandidates.length} waiting
+                  {unmappedWaitingCandidates.length} unmapped
                 </span>
               </div>
               <div className="flex gap-2.5 overflow-x-auto pb-1">
-                {waitingCandidates.map((cand) => (
+                {unmappedWaitingCandidates.map((cand) => (
                   <div
                     key={cand._id}
                     draggable
@@ -616,11 +761,17 @@ export default function HrDashboard() {
               (s) => s.status === 'LOCKED_AVAILABLE'
             );
             const assignedRoom = pickRoomForInterviewer(interviewer);
-            const isDropEligible =
+            const isTypeMatch =
               Boolean(draggedCandidate) &&
-              visual.key === 'FREE' &&
-              openSlots.length > 0 &&
-              interviewer.eligibleRounds.includes(draggedCandidate.currentRound);
+              isInterviewerTypeEligible(
+                interviewer,
+                draggedCandidate.currentRound,
+                getRoundType(activeStructure, draggedCandidate.currentRound)
+              );
+            const isDropFreeEligible = isTypeMatch && visual.key === 'FREE' && openSlots.length > 0;
+            const isDropQueueEligible = isTypeMatch && visual.key === 'ONGOING';
+            const isDropEligible = isDropFreeEligible || isDropQueueEligible;
+            const isDimmed = Boolean(draggedCandidate) && !isDropEligible;
             const isDropActive = dragOverInterviewerId === interviewer._id && isDropEligible;
             const dragMatch = isDropEligible
               ? computeCandidateMatch(draggedCandidate, interviewer)
@@ -629,8 +780,14 @@ export default function HrDashboard() {
             // Compute top rule-based candidate recommendations directly for this interviewer card
             const recommendations =
               visual.key === 'FREE'
-                ? waitingCandidates
-                    .filter((cand) => interviewer.eligibleRounds.includes(cand.currentRound))
+                ? unmappedWaitingCandidates
+                    .filter((cand) =>
+                      isInterviewerTypeEligible(
+                        interviewer,
+                        cand.currentRound,
+                        getRoundType(activeStructure, cand.currentRound)
+                      )
+                    )
                     .map((cand) => ({
                       candidate: cand,
                       ...computeCandidateMatch(cand, interviewer),
@@ -651,13 +808,25 @@ export default function HrDashboard() {
                 onDrop={(e) =>
                   handleDropOnInterviewer(e, interviewer, visual.key, openSlots, assignedRoom)
                 }
+                onPointerDown={(e) => startHoldInterviewer(e, interviewer)}
+                onPointerUp={cancelHoldInterviewer}
+                onPointerLeave={cancelHoldInterviewer}
+                onPointerCancel={cancelHoldInterviewer}
                 style={{ animationDelay: `${idx * 60}ms` }}
-                className={`animate-card-in card-interactive overflow-hidden rounded-2xl border-2 shadow-sm ${
+                className={`animate-card-in overflow-hidden rounded-2xl border-2 shadow-sm transition-all duration-200 ${
                   isDropActive
-                    ? 'scale-[1.02] border-dashed border-[#059669] bg-emerald-50 ring-4 ring-emerald-200/70'
+                    ? isDropQueueEligible
+                      ? 'scale-[1.03] border-dashed border-[#D97706] bg-amber-50 shadow-xl ring-4 ring-amber-200/80'
+                      : 'scale-[1.03] border-dashed border-[#059669] bg-emerald-50 shadow-xl ring-4 ring-emerald-200/80'
                     : isDropEligible
-                    ? 'border-dashed border-[#059669] bg-emerald-50/50'
-                    : visual.borderClass
+                    ? isDropQueueEligible
+                      ? 'scale-[1.01] border-dashed border-[#D97706] bg-white shadow-md ring-2 ring-amber-200/60'
+                      : 'scale-[1.01] border-dashed border-[#059669] bg-white shadow-md ring-2 ring-emerald-200/60'
+                    : isDimmed
+                    ? 'scale-[0.97] border-slate-200 bg-slate-100 opacity-35 grayscale'
+                    : holdingIvId === interviewer._id
+                    ? 'scale-[0.98] border-[#4F46E5] ring-2 ring-[#4F46E5]/40'
+                    : `card-interactive ${visual.borderClass}`
                 }`}
               >
                 {/* Colored top status stripe */}
@@ -665,8 +834,16 @@ export default function HrDashboard() {
 
                 <div className="p-5">
                   {isDropEligible && (
-                    <div className="mb-3 rounded-xl border border-dashed border-[#059669] bg-white px-3 py-2 text-center text-xs font-bold text-[#059669]">
-                      Drop {draggedCandidate.fullName} here to assign ({dragMatch.matchPercentage}% skill match)
+                    <div
+                      className={`mb-3 rounded-xl border border-dashed bg-white px-3 py-2 text-center text-xs font-bold ${
+                        isDropQueueEligible
+                          ? 'border-[#D97706] text-[#D97706]'
+                          : 'border-[#059669] text-[#059669]'
+                      }`}
+                    >
+                      {isDropQueueEligible
+                        ? `Drop ${draggedCandidate.fullName} here to add to queue (${dragMatch.matchPercentage}% match)`
+                        : `Drop ${draggedCandidate.fullName} here to assign (${dragMatch.matchPercentage}% skill match)`}
                     </div>
                   )}
                   {/* Card header */}
@@ -730,48 +907,100 @@ export default function HrDashboard() {
                         {activeInterview.cabin} • {activeInterview.matchScore}% match
                       </p>
                       {activeInterview.assignmentMode === 'PANEL_CONFERENCE' && (
-                        <div className="mt-2 flex flex-wrap gap-1">
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                           <StatusBadge value="PANEL_CONFERENCE" />
-                          {(activeInterview.panelMembers || []).map((pm) => (
-                            <span
-                              key={pm.interviewerId?._id || pm.interviewerId}
-                              className="rounded-md bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700"
+                          {(activeInterview.panelMembers || []).map((pm) => {
+                            const pmId = String(pm.interviewerId?._id || pm.interviewerId);
+                            const isPrimary = pmId === String(interviewer._id);
+                            return (
+                              <span
+                                key={pmId}
+                                className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-800"
+                              >
+                                {pm.interviewerId?.fullName || 'Panelist'}
+                                <span className="text-[9px] opacity-70">
+                                  {pm.status === 'ACCEPTED' ? '✓' : '…'}
+                                </span>
+                                {!isPrimary && (
+                                  <button
+                                    type="button"
+                                    title="Remove co-interviewer"
+                                    onClick={() =>
+                                      handleRemovePanelMember(
+                                        activeInterview._id,
+                                        pmId,
+                                        pm.interviewerId?.fullName
+                                      )
+                                    }
+                                    className="ml-0.5 rounded-full px-1 text-rose-500 transition hover:bg-rose-100 hover:text-[#DC2626]"
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {((queuedByInterviewerId.get(String(interviewer._id)) || []).length > 0) && (
+                        <div className="mt-3 space-y-1.5 rounded-xl border border-blue-200 bg-blue-50/70 p-2.5">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-blue-700">
+                            Queued Next ({(queuedByInterviewerId.get(String(interviewer._id)) || []).length})
+                          </p>
+                          {(queuedByInterviewerId.get(String(interviewer._id)) || []).map((q, qIdx) => (
+                            <div
+                              key={q._id}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-blue-100 bg-white px-2.5 py-1.5 text-xs"
                             >
-                              {pm.interviewerId?.fullName || 'Panelist'} ({pm.status === 'ACCEPTED' ? '✓' : '…'})
-                            </span>
+                              <div className="flex min-w-0 items-center gap-1.5 truncate font-semibold text-slate-900">
+                                <span className="inline-flex h-5 min-w-[1.5rem] items-center justify-center rounded-md bg-blue-100 px-1 text-[10px] font-extrabold text-blue-700">
+                                  #{q.roomQueuePosition || qIdx + 1}
+                                </span>
+                                <span className="truncate">{q.candidateId?.fullName}</span>
+                                <span className="text-[10px] font-medium text-emerald-700">
+                                  {q.matchScore}%
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={busyKey === `unqueue-${q._id}`}
+                                onClick={() => handleUnqueueFromInterviewer(q)}
+                                className="shrink-0 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-[#DC2626] transition hover:bg-[#DC2626] hover:text-white disabled:opacity-50"
+                              >
+                                Unqueue
+                              </button>
+                            </div>
                           ))}
                         </div>
                       )}
-                      <div className="mt-2.5 flex gap-1.5">
-                        <select
-                          aria-label="Add panelist"
-                          className="input-field !py-1 text-[11px]"
-                          value={panelChoice[activeInterview._id] || ''}
-                          onChange={(e) =>
-                            setPanelChoice((prev) => ({
-                              ...prev,
-                              [activeInterview._id]: e.target.value,
-                            }))
-                          }
-                        >
-                          <option value="">+ Add Co-Interviewer...</option>
-                          {overview.interviewers
-                            .filter((iv) => String(iv._id) !== String(interviewer._id))
-                            .map((iv) => (
-                              <option key={iv._id} value={iv._id}>
-                                {iv.fullName}
-                              </option>
-                            ))}
-                        </select>
-                        <button
-                          type="button"
-                          disabled={!panelChoice[activeInterview._id]}
-                          onClick={() => handleAddPanelMember(activeInterview._id)}
-                          className="btn-secondary !px-2.5 !py-1 text-[11px]"
-                        >
-                          Add
-                        </button>
-                      </div>
+                      {(() => {
+                        const existingMemberIds = new Set(
+                          (activeInterview.panelMembers || []).map((m) =>
+                            String(m.interviewerId?._id || m.interviewerId)
+                          )
+                        );
+                        const availableCoInterviewers = overview.interviewers.filter(
+                          (iv) =>
+                            String(iv._id) !== String(interviewer._id) &&
+                            !existingMemberIds.has(String(iv._id)) &&
+                            iv.isCurrentlyFree &&
+                            !iv.emergencyMode
+                        );
+
+                        return (
+                          <CoInterviewerPicker
+                            options={availableCoInterviewers}
+                            value={panelChoice[activeInterview._id] || ''}
+                            onChange={(id) =>
+                              setPanelChoice((prev) => ({
+                                ...prev,
+                                [activeInterview._id]: id,
+                              }))
+                            }
+                            onAdd={() => handleAddPanelMember(activeInterview._id)}
+                          />
+                        );
+                      })()}
                     </div>
                   ) : visual.key === 'UNAVAILABLE' ? (
                     <div className="mt-4 rounded-xl border border-rose-200 bg-white p-3.5 text-xs text-[#DC2626]">
@@ -1152,7 +1381,11 @@ export default function HrDashboard() {
                     ({ iv, visual, openSlots }) =>
                       visual.key === 'FREE' &&
                       openSlots.length > 0 &&
-                      iv.eligibleRounds.includes(holdCandidate.currentRound)
+                      isInterviewerTypeEligible(
+                        iv,
+                        holdCandidate.currentRound,
+                        getRoundType(activeStructure, holdCandidate.currentRound)
+                      )
                   )
                   .sort((a, b) => b.match.matchPercentage - a.match.matchPercentage);
 
@@ -1230,6 +1463,191 @@ export default function HrDashboard() {
           </div>
         </div>
       )}
+
+      {/* Click-and-Hold Interviewer -> Animated Candidate Match List Popup */}
+      <Modal
+        open={Boolean(holdInterviewer)}
+        title={`Candidates for ${holdInterviewer?.fullName || ''}`}
+        subtitle={
+          holdInterviewer
+            ? `Floor ${holdInterviewer.floor}, Cabin ${holdInterviewer.cabin} • Eligible: ${(holdInterviewer.eligibleRounds || []).join(', ')}`
+            : ''
+        }
+        maxWidth="max-w-xl"
+        onClose={() => setHoldInterviewer(null)}
+      >
+        {holdInterviewer &&
+          (() => {
+            const active = activeByInterviewerId.get(String(holdInterviewer._id));
+            const visual = getInterviewerVisualState(holdInterviewer, active);
+            const openSlots = (holdInterviewer.slots || []).filter(
+              (s) => s.status === 'LOCKED_AVAILABLE'
+            );
+            const room = pickRoomForInterviewer(holdInterviewer);
+
+            // Strictly exclude candidates whose interview is already ongoing (IN_ROUND) or finalized.
+            const mappableCandidates = overview.candidates
+              .filter((c) => ['WAITING', 'ON_HOLD', 'DELAYED'].includes(c.status))
+              .filter((c) =>
+                isInterviewerTypeEligible(
+                  holdInterviewer,
+                  c.currentRound,
+                  getRoundType(activeStructure, c.currentRound)
+                )
+              )
+              .map((c) => ({ candidate: c, ...computeCandidateMatch(c, holdInterviewer) }))
+              .sort((a, b) => b.matchPercentage - a.matchPercentage);
+
+            if (mappableCandidates.length === 0) {
+              return (
+                <div className="rounded-2xl border border-dashed border-[#E5E7EB] bg-slate-50 p-6 text-center text-sm text-slate-500">
+                  No available candidates match this interviewer’s eligible round type right now.
+                </div>
+              );
+            }
+
+            const getStateStyle = (candidate) => {
+              if (candidate.status === 'ON_HOLD') {
+                return 'border-purple-200 bg-purple-50/40 hover:border-purple-400';
+              }
+              if (
+                candidate.assignedInterviewId ||
+                queuedCandidateIds.has(String(candidate._id)) ||
+                candidate.status === 'DELAYED'
+              ) {
+                return 'border-blue-200 bg-blue-50/40 hover:border-blue-400';
+              }
+              return 'border-emerald-200 bg-emerald-50/40 hover:border-[#059669]';
+            };
+
+            const queuedForThisIv = queuedByInterviewerId.get(String(holdInterviewer._id)) || [];
+
+            return (
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-3 text-[11px] font-semibold text-slate-600">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#059669]" />
+                    Available
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-blue-500" />
+                    Assigned (Waiting in Queue)
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-purple-400" />
+                    On Hold
+                  </span>
+                </div>
+
+                <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
+                  {mappableCandidates.map((item, idx) => (
+                    <div
+                      key={item.candidate._id}
+                      style={{ animationDelay: `${idx * 45}ms` }}
+                      className={`animate-card-in flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 p-3.5 transition ${getStateStyle(
+                        item.candidate
+                      )}`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-bold text-slate-900">
+                            {item.candidate.fullName}
+                          </p>
+                          <StatusBadge value={item.candidate.status} />
+                          <StatusBadge value={item.candidate.currentRound} />
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-extrabold text-[#059669]">
+                            {item.matchPercentage}% match
+                          </span>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {item.matchingSkills.map((s) => (
+                            <span
+                              key={s}
+                              className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-[#059669]"
+                            >
+                              ✓ {s}
+                            </span>
+                          ))}
+                          {item.missingSkills.map((s) => (
+                            <span
+                              key={s}
+                              className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-400 ring-1 ring-[#E5E7EB]"
+                            >
+                              {s}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      {visual.key === 'ONGOING' ? (
+                        (() => {
+                          const existingEntry = queuedForThisIv.find(
+                            (q) =>
+                              String(q.candidateId?._id || q.candidateId) ===
+                              String(item.candidate._id)
+                          );
+                          if (existingEntry) {
+                            return (
+                              <button
+                                type="button"
+                                disabled={busyKey === `unqueue-${existingEntry._id}`}
+                                onClick={() => handleUnqueueFromInterviewer(existingEntry)}
+                                className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-[#DC2626] transition hover:bg-[#DC2626] hover:text-white disabled:opacity-50"
+                              >
+                                Unqueue (#{existingEntry.roomQueuePosition})
+                              </button>
+                            );
+                          }
+                          const qKey = `queue-${holdInterviewer._id}-${item.candidate._id}`;
+                          return (
+                            <button
+                              type="button"
+                              disabled={!activeStructure || busyKey === qKey}
+                              onClick={async () => {
+                                await handleQueueForInterviewer(item.candidate, holdInterviewer);
+                              }}
+                              className="btn-warning !px-3.5 !py-2 text-xs"
+                            >
+                              {busyKey === qKey ? 'Queueing...' : 'Add to Queue'}
+                            </button>
+                          );
+                        })()
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={
+                            visual.key !== 'FREE' ||
+                            openSlots.length === 0 ||
+                            !room ||
+                            !activeStructure
+                          }
+                          onClick={async () => {
+                            await handleQuickAssign({
+                              candidate: item.candidate,
+                              interviewer: holdInterviewer,
+                              slot: openSlots[0],
+                              room,
+                              matchPercentage: item.matchPercentage,
+                            });
+                            setHoldInterviewer(null);
+                          }}
+                          className="btn-success !px-3.5 !py-2 text-xs"
+                          title={
+                            visual.key !== 'FREE'
+                              ? 'Interviewer is currently unavailable'
+                              : 'Assign candidate to this interviewer'
+                          }
+                        >
+                          Assign &amp; Route
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+      </Modal>
 
       {/* Candidate Multi-Round Timeline Modal */}
       <Modal

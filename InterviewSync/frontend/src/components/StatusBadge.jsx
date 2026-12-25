@@ -13,12 +13,12 @@ const STATUS_STYLES = {
   NO_SHOW: 'bg-rose-50 text-rose-700 ring-rose-200',
   REJECTED: 'bg-rose-100 text-rose-800 ring-rose-300',
   REJECT: 'bg-rose-50 text-rose-700 ring-rose-200',
-  AVAILABLE: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+  AVAILABLE: 'bg-emerald-50 text-[#059669] ring-emerald-200',
   OCCUPIED: 'bg-indigo-50 text-indigo-700 ring-indigo-200',
   MAINTENANCE: 'bg-slate-200 text-slate-700 ring-slate-300',
-  LOCKED_AVAILABLE: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
-  BOOKED: 'bg-indigo-50 text-indigo-700 ring-indigo-200',
-  UNLOCKED: 'bg-slate-100 text-slate-600 ring-slate-200',
+  LOCKED_AVAILABLE: 'bg-rose-50 text-[#DC2626] ring-rose-200',
+  BOOKED: 'bg-rose-50 text-[#DC2626] ring-rose-200',
+  UNLOCKED: 'bg-emerald-50 text-[#059669] ring-emerald-200',
   CANCELLED: 'bg-rose-50 text-rose-700 ring-rose-200',
   CANCELLED_EMERGENCY: 'bg-rose-50 text-rose-700 ring-rose-200',
   COMPLETED: 'bg-slate-100 text-slate-700 ring-slate-200',
@@ -42,9 +42,14 @@ const STATUS_STYLES = {
   CABIN: 'bg-slate-100 text-slate-600 ring-slate-200',
 };
 
+const LABEL_OVERRIDES = {
+  UNLOCKED: 'AVAILABLE',
+  LOCKED_AVAILABLE: 'UNAVAILABLE',
+};
+
 export default function StatusBadge({ value, className = '' }) {
   const style = STATUS_STYLES[value] || 'bg-slate-100 text-slate-700 ring-slate-200';
-  const label = String(value || 'UNKNOWN').replace(/_/g, ' ');
+  const label = LABEL_OVERRIDES[value] || String(value || 'UNKNOWN').replace(/_/g, ' ');
   return (
     <span
       className={`inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${style} ${className}`}

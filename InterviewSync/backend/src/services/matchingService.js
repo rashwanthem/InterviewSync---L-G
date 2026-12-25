@@ -5,6 +5,11 @@ const Room = require('../models/Room');
 const { ROOM_STATUS, SLOT_STATUS } = require('../constants/domain');
 const { NotFoundError } = require('../utils/errors');
 const { calculateSkillOverlap } = require('../utils/skills');
+const {
+  getActiveStructure,
+  getRoundTypeFromStructure,
+  isInterviewerEligibleForRound,
+} = require('./structureService');
 
 /**
  * Pure ranking helper kept separate from DB access for easy unit testing.
@@ -105,7 +110,8 @@ async function getSmartRecommendations(candidateId) {
     throw new NotFoundError('Candidate not found');
   }
 
-  const [interviewers, openSlots, rooms] = await Promise.all([
+  const [activeStructure, interviewers, openSlots, rooms] = await Promise.all([
+    getActiveStructure(),
     InterviewerProfile.find({
       isCurrentlyFree: true,
       emergencyMode: false,
@@ -116,6 +122,11 @@ async function getSmartRecommendations(candidateId) {
       .lean(),
     Room.find({ status: ROOM_STATUS.AVAILABLE }).sort({ floor: 1, cabin: 1 }).lean(),
   ]);
+
+  const requiredRoundType = getRoundTypeFromStructure(activeStructure, candidate.currentRound);
+  const typeMatchedInterviewers = interviewers.filter((interviewer) =>
+    isInterviewerEligibleForRound(interviewer, candidate.currentRound, requiredRoundType)
+  );
 
   const slotsByInterviewer = new Map();
   for (const slot of openSlots) {
@@ -128,7 +139,7 @@ async function getSmartRecommendations(candidateId) {
 
   const suggestions = buildRankedSuggestions({
     candidate,
-    interviewers,
+    interviewers: typeMatchedInterviewers,
     slotsByInterviewer,
     rooms,
   });

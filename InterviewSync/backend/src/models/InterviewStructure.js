@@ -30,4 +30,10 @@ const interviewStructureSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Enforce strictly at most ONE active interview structure across the entire database.
+interviewStructureSchema.index(
+  { isActive: 1 },
+  { unique: true, partialFilterExpression: { isActive: true }, name: 'uniq_single_active_structure' }
+);
+
 module.exports = mongoose.model('InterviewStructure', interviewStructureSchema);
