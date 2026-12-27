@@ -23,6 +23,7 @@ import Modal from '../components/Modal';
 import FeedbackTimeline from '../components/FeedbackTimeline';
 import CandidateLinks from '../components/CandidateLinks';
 import CoInterviewerPicker from '../components/CoInterviewerPicker';
+import ToastViewport from '../components/ToastViewport';
 import { apiRequest } from '../api/client';
 
 function normalizeSkill(skill) {
@@ -61,6 +62,35 @@ function computeCandidateMatch(candidate, interviewer) {
     matchedCount: matchingSkills.length,
     totalRequired: required.length,
   };
+}
+
+function toMinutes(hhmm) {
+  const parts = String(hhmm || '').split(':');
+  if (parts.length !== 2) return null;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  return h * 60 + m;
+}
+
+function pickCurrentOrNextSlot(slots) {
+  if (!Array.isArray(slots) || slots.length === 0) return null;
+  const now = new Date();
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const sorted = [...slots].sort((a, b) => (toMinutes(a.startTime) ?? 0) - (toMinutes(b.startTime) ?? 0));
+
+  const ongoingNow = sorted.find((s) => {
+    const start = toMinutes(s.startTime);
+    const end = toMinutes(s.endTime);
+    return start !== null && end !== null && start <= nowMinutes && nowMinutes < end;
+  });
+  if (ongoingNow) return ongoingNow;
+
+  const upcoming = sorted.find((s) => {
+    const start = toMinutes(s.startTime);
+    return start !== null && start > nowMinutes;
+  });
+  return upcoming || sorted[0];
 }
 
 function getInterviewerVisualState(interviewer, activeInterview) {
@@ -154,6 +184,7 @@ export default function HrDashboard() {
     name: '',
     code: '',
     floor: 2,
+    wing: 'NORTH',
     cabin: '',
     capacity: 2,
     roomType: 'CABIN',
@@ -466,11 +497,16 @@ export default function HrDashboard() {
       return;
     }
 
+    const chosenSlot = pickCurrentOrNextSlot(openSlots);
+    if (!chosenSlot) {
+      setError('No available slot for this interviewer.');
+      return;
+    }
     const match = computeCandidateMatch(candidate, interviewer);
     await handleQuickAssign({
       candidate,
       interviewer,
-      slot: openSlots[0],
+      slot: chosenSlot,
       room: assignedRoom,
       matchPercentage: match.matchPercentage,
     });
@@ -631,17 +667,12 @@ export default function HrDashboard() {
         </button>
       }
     >
-      {error && (
-        <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-[#DC2626]">
-          {error}
-        </div>
-      )}
-      {toast && (
-        <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-[#059669]">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          {toast}
-        </div>
-      )}
+      <ToastViewport
+        error={error}
+        toast={toast}
+        onDismissError={() => setError('')}
+        onDismissToast={() => setToast('')}
+      />
 
       {/* Active Interview Structure Banner */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E5E7EB] bg-slate-50/70 px-4 py-3">
@@ -799,6 +830,7 @@ export default function HrDashboard() {
             const openSlots = (interviewer.slots || []).filter(
               (s) => s.status === 'UNLOCKED'
             );
+            const preferredSlot = pickCurrentOrNextSlot(openSlots);
             const assignedRoom = pickRoomForInterviewer(interviewer);
             const isTypeMatch =
               Boolean(draggedCandidate) &&
@@ -1034,8 +1066,8 @@ export default function HrDashboard() {
                           )
                         );
                         const availableCoInterviewers = overview.interviewers.filter((iv) => {
-                          const hasLockedSlot = (iv.slots || []).some(
-                            (s) => s.status === 'LOCKED_AVAILABLE'
+                          const hasOpenSlot = (iv.slots || []).some(
+                            (s) => s.status === 'UNLOCKED'
                           );
                           const inAnotherConfRoom = conferenceRoomByInterviewerId.has(
                             String(iv._id)
@@ -1046,7 +1078,7 @@ export default function HrDashboard() {
                             iv.isCurrentlyFree &&
                             !iv.emergencyMode &&
                             !iv.unavailableForDay &&
-                            !hasLockedSlot &&
+                            hasOpenSlot &&
                             !inAnotherConfRoom
                           );
                         });
@@ -1118,8 +1150,8 @@ export default function HrDashboard() {
                     <div className="mt-4 space-y-2.5">
                       <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
                         <span>
-                          {openSlots[0]
-                            ? `Open Slot: ${openSlots[0].startTime}–${openSlots[0].endTime}`
+                          {preferredSlot
+                            ? `Open Slot: ${preferredSlot.startTime}–${preferredSlot.endTime}`
                             : 'No open slot'}
                         </span>
                         <span>
@@ -1213,7 +1245,7 @@ export default function HrDashboard() {
                                     handleQuickAssign({
                                       candidate: rec.candidate,
                                       interviewer,
-                                      slot: openSlots[0],
+                                      slot: preferredSlot,
                                       room: assignedRoom,
                                       matchPercentage: rec.matchPercentage,
                                     })
@@ -1481,9 +1513,10 @@ export default function HrDashboard() {
                     const openSlots = (iv.slots || []).filter(
                       (s) => s.status === 'UNLOCKED'
                     );
+                    const preferredSlot = pickCurrentOrNextSlot(openSlots);
                     const room = pickRoomForInterviewer(iv);
                     const match = computeCandidateMatch(holdCandidate, iv);
-                    return { iv, visual, openSlots, room, match };
+                    return { iv, visual, openSlots, preferredSlot, room, match };
                   })
                   .filter(
                     ({ iv, visual, openSlots }) =>
@@ -1507,7 +1540,7 @@ export default function HrDashboard() {
 
                 return (
                   <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
-                    {eligible.map(({ iv, openSlots, room, match }, idx) => (
+                    {eligible.map(({ iv, preferredSlot, room, match }, idx) => (
                       <div
                         key={iv._id}
                         style={{ animationDelay: `${idx * 55}ms` }}
@@ -1522,8 +1555,8 @@ export default function HrDashboard() {
                           </div>
                           <p className="mt-0.5 text-[11px] text-slate-600">
                             Floor {room ? room.floor : iv.floor}, Cabin{' '}
-                            {room ? room.cabin : iv.cabin} • {openSlots[0].startTime}–
-                            {openSlots[0].endTime}
+                            {room ? room.cabin : iv.cabin} • {preferredSlot.startTime}–
+                            {preferredSlot.endTime}
                           </p>
                           <div className="mt-1.5 flex flex-wrap gap-1">
                             {match.matchingSkills.map((s) => (
@@ -1552,7 +1585,7 @@ export default function HrDashboard() {
                             await handleQuickAssign({
                               candidate: holdCandidate,
                               interviewer: iv,
-                              slot: openSlots[0],
+                              slot: preferredSlot,
                               room,
                               matchPercentage: match.matchPercentage,
                             });
@@ -1591,6 +1624,7 @@ export default function HrDashboard() {
             const openSlots = (holdInterviewer.slots || []).filter(
               (s) => s.status === 'UNLOCKED'
             );
+            const preferredSlot = pickCurrentOrNextSlot(openSlots);
             const room = pickRoomForInterviewer(holdInterviewer);
 
             // Strictly exclude candidates whose interview is already ongoing (IN_ROUND) or finalized.
@@ -1733,7 +1767,7 @@ export default function HrDashboard() {
                             await handleQuickAssign({
                               candidate: item.candidate,
                               interviewer: holdInterviewer,
-                              slot: openSlots[0],
+                              slot: preferredSlot,
                               room,
                               matchPercentage: item.matchPercentage,
                             });
@@ -1831,15 +1865,25 @@ export default function HrDashboard() {
             <input
               type="number"
               min="1"
+              max="50"
               className="input-field"
-              placeholder="Floor"
+              placeholder="Floor (1-50)"
               value={newRoom.floor}
               onChange={(e) => setNewRoom({ ...newRoom, floor: e.target.value })}
               required
             />
-            <input
+            <select
               className="input-field"
-              placeholder="Cabin Number (205)"
+              value={newRoom.wing}
+              onChange={(e) => setNewRoom({ ...newRoom, wing: e.target.value })}
+              required
+            >
+              <option value="NORTH">North Wing</option>
+              <option value="SOUTH">South Wing</option>
+            </select>
+            <input
+              className="input-field col-span-2"
+              placeholder="Cabin / Conference Room Name (e.g., 205 or CONF-A)"
               value={newRoom.cabin}
               onChange={(e) => setNewRoom({ ...newRoom, cabin: e.target.value })}
               required

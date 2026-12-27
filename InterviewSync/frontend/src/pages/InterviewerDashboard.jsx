@@ -16,6 +16,7 @@ import Layout from '../components/Layout';
 import StatusBadge from '../components/StatusBadge';
 import CandidateLinks from '../components/CandidateLinks';
 import Modal from '../components/Modal';
+import ToastViewport from '../components/ToastViewport';
 import EmptyState from '../components/EmptyState';
 import { apiRequest } from '../api/client';
 
@@ -72,6 +73,7 @@ export default function InterviewerDashboard() {
     name: '',
     code: '',
     floor: 3,
+    wing: 'NORTH',
     cabin: '',
     capacity: 6,
     invitedInterviewerIds: [],
@@ -98,6 +100,7 @@ export default function InterviewerDashboard() {
       setAllInterviewers(interviewersData);
       setProfileForm({
         floor: data.profile.floor ?? '',
+        wing: data.profile.wing || '',
         cabin: data.profile.cabin || '',
         defaultRoomId: data.profile.defaultRoomId?._id || data.profile.defaultRoomId || '',
         preferredStacks: (data.profile.preferredStacks || []).join(', '),
@@ -149,12 +152,31 @@ export default function InterviewerDashboard() {
 
   const handleSaveProfile = async (e) => {
     e.preventDefault();
+    setError('');
+    const floorNum = Number(profileForm.floor);
+    if (!Number.isInteger(floorNum) || floorNum < 1 || floorNum > 50) {
+      setError('Please enter a valid floor number between 1 and 50.');
+      return;
+    }
+    if (!['NORTH', 'SOUTH'].includes(profileForm.wing)) {
+      setError('Please select a wing (North or South).');
+      return;
+    }
+    if (!String(profileForm.cabin || '').trim()) {
+      setError('Please enter a cabin or conference room name.');
+      return;
+    }
+    if (!Array.isArray(profileForm.eligibleRounds) || profileForm.eligibleRounds.length === 0) {
+      setError('Please select at least one eligible round.');
+      return;
+    }
     try {
       await apiRequest('/interviewers/me/profile', {
         method: 'PUT',
         body: {
-          floor: Number(profileForm.floor),
-          cabin: profileForm.cabin,
+          floor: floorNum,
+          wing: profileForm.wing,
+          cabin: profileForm.cabin.trim(),
           defaultRoomId: profileForm.defaultRoomId || null,
           preferredStacks: profileForm.preferredStacks
             .split(',')
@@ -278,6 +300,7 @@ export default function InterviewerDashboard() {
         body: {
           ...roomForm,
           floor: Number(roomForm.floor),
+          wing: roomForm.wing,
           capacity: Number(roomForm.capacity),
         },
       });
@@ -286,6 +309,7 @@ export default function InterviewerDashboard() {
         name: '',
         code: '',
         floor: 3,
+        wing: 'NORTH',
         cabin: '',
         capacity: 6,
         invitedInterviewerIds: [],
@@ -497,17 +521,12 @@ export default function InterviewerDashboard() {
         </>
       }
     >
-      {error && (
-        <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-          {error}
-        </div>
-      )}
-      {toast && (
-        <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-          <CheckCircle2 className="h-4 w-4" />
-          {toast}
-        </div>
-      )}
+      <ToastViewport
+        error={error}
+        toast={toast}
+        onDismissError={() => setError('')}
+        onDismissToast={() => setToast('')}
+      />
 
       {dashboard?.profile.unavailableForDay && (
         <div className="mb-6 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800">
@@ -794,8 +813,8 @@ export default function InterviewerDashboard() {
                     const memberIds = new Set(members.map((m) => String(m._id || m)));
                     const invitedIds = new Set(pendingInvites.map((p) => String(p._id || p)));
                     const invitable = allInterviewers.filter((iv) => {
-                      const hasLockedSlot = (iv.slots || []).some(
-                        (s) => s.status === 'LOCKED_AVAILABLE'
+                      const hasOpenSlot = (iv.slots || []).some(
+                        (s) => s.status === 'UNLOCKED'
                       );
                       return (
                         !memberIds.has(String(iv._id)) &&
@@ -804,7 +823,7 @@ export default function InterviewerDashboard() {
                         iv.isCurrentlyFree &&
                         !iv.emergencyMode &&
                         !iv.unavailableForDay &&
-                        !hasLockedSlot
+                        hasOpenSlot
                       );
                     });
                     const roomLabel = members.length > 1 ? 'CONFERENCE ROOM' : 'CABIN';
@@ -1157,12 +1176,13 @@ export default function InterviewerDashboard() {
                   ))}
                 </select>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-600">Floor</label>
                   <input
                     type="number"
                     min="1"
+                    max="50"
                     className="input-field"
                     value={profileForm.floor}
                     onChange={(e) => setProfileForm({ ...profileForm, floor: e.target.value })}
@@ -1170,12 +1190,25 @@ export default function InterviewerDashboard() {
                   />
                 </div>
                 <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">Wing</label>
+                  <select
+                    className="input-field"
+                    value={profileForm.wing || ''}
+                    onChange={(e) => setProfileForm({ ...profileForm, wing: e.target.value })}
+                    required
+                  >
+                    <option value="">Select...</option>
+                    <option value="NORTH">North Wing</option>
+                    <option value="SOUTH">South Wing</option>
+                  </select>
+                </div>
+                <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-600">
-                    Cabin / Room Name
+                    Cabin / Room
                   </label>
                   <input
                     className="input-field"
-                    placeholder="e.g., 301 or CONF-A"
+                    placeholder="e.g., 301"
                     value={profileForm.cabin}
                     onChange={(e) => setProfileForm({ ...profileForm, cabin: e.target.value })}
                     required
@@ -1224,12 +1257,14 @@ export default function InterviewerDashboard() {
               {(() => {
                 const p = dashboard?.profile;
                 const origFloor = String(p?.floor ?? '');
+                const origWing = String(p?.wing || '');
                 const origCabin = String(p?.cabin || '').trim();
                 const origRoomId = String(p?.defaultRoomId?._id || p?.defaultRoomId || '');
                 const origStacks = (p?.preferredStacks || []).join(', ').trim();
                 const origRounds = [...(p?.eligibleRounds || [])].sort().join(',');
 
                 const currFloor = String(profileForm.floor ?? '').trim();
+                const currWing = String(profileForm.wing || '');
                 const currCabin = String(profileForm.cabin || '').trim();
                 const currRoomId = String(profileForm.defaultRoomId || '');
                 const currStacks = String(profileForm.preferredStacks || '').trim();
@@ -1237,6 +1272,7 @@ export default function InterviewerDashboard() {
 
                 const hasProfileChanges =
                   currFloor !== origFloor ||
+                  currWing !== origWing ||
                   currCabin !== origCabin ||
                   currRoomId !== origRoomId ||
                   currStacks !== origStacks ||
@@ -1470,6 +1506,7 @@ export default function InterviewerDashboard() {
               <input
                 type="number"
                 min="1"
+                max="50"
                 className="input-field"
                 value={roomForm.floor}
                 onChange={(e) => setRoomForm({ ...roomForm, floor: e.target.value })}
@@ -1477,12 +1514,24 @@ export default function InterviewerDashboard() {
               />
             </div>
             <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Wing</label>
+              <select
+                className="input-field"
+                value={roomForm.wing}
+                onChange={(e) => setRoomForm({ ...roomForm, wing: e.target.value })}
+                required
+              >
+                <option value="NORTH">North Wing</option>
+                <option value="SOUTH">South Wing</option>
+              </select>
+            </div>
+            <div className="col-span-2">
               <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Location / Label
+                Cabin / Conference Room Name
               </label>
               <input
                 className="input-field"
-                placeholder="e.g., CONF-B"
+                placeholder="e.g., CONF-B or Cabin 302"
                 value={roomForm.cabin}
                 onChange={(e) => setRoomForm({ ...roomForm, cabin: e.target.value })}
                 required
@@ -1518,15 +1567,15 @@ export default function InterviewerDashboard() {
                   }
                 }
                 const eligibleForInvite = allInterviewers.filter((iv) => {
-                  const hasLockedSlot = (iv.slots || []).some(
-                    (s) => s.status === 'LOCKED_AVAILABLE'
+                  const hasOpenSlot = (iv.slots || []).some(
+                    (s) => s.status === 'UNLOCKED'
                   );
                   return (
                     String(iv._id) !== String(dashboard.profile._id) &&
                     iv.isCurrentlyFree &&
                     !iv.emergencyMode &&
                     !iv.unavailableForDay &&
-                    !hasLockedSlot &&
+                    hasOpenSlot &&
                     !inAnyConfRoomIds.has(String(iv._id))
                   );
                 });

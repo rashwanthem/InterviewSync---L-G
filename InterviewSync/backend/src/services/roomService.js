@@ -4,12 +4,12 @@ const AvailabilitySlot = require('../models/AvailabilitySlot');
 const { ROLES, ROOM_STATUS, ROOM_TYPES, SLOT_STATUS } = require('../constants/domain');
 const { ConflictError, ForbiddenError, NotFoundError, ValidationError } = require('../utils/errors');
 
-async function hasLockedSlot(interviewerId) {
-  const locked = await AvailabilitySlot.exists({
+async function hasAvailableSlot(interviewerId) {
+  const open = await AvailabilitySlot.exists({
     interviewerId,
-    status: SLOT_STATUS.LOCKED_AVAILABLE,
+    status: SLOT_STATUS.UNLOCKED,
   });
-  return Boolean(locked);
+  return Boolean(open);
 }
 
 async function findConferenceRoomForInterviewer(interviewerId, excludeRoomId = null) {
@@ -28,9 +28,11 @@ async function moveInterviewerToRoom(profileId, room) {
   if (!profile) return;
   if (profile.homeFloor === null || profile.homeFloor === undefined) {
     profile.homeFloor = profile.floor;
+    profile.homeWing = profile.wing || '';
     profile.homeCabin = profile.cabin;
   }
   profile.floor = room.floor;
+  profile.wing = room.wing || 'NORTH';
   profile.cabin = room.cabin;
   await profile.save();
 }
@@ -40,8 +42,10 @@ async function restoreInterviewerHomeLocation(profileId) {
   if (!profile) return;
   if (profile.homeFloor !== null && profile.homeFloor !== undefined) {
     profile.floor = profile.homeFloor;
+    profile.wing = profile.homeWing || profile.wing || '';
     profile.cabin = profile.homeCabin || profile.cabin;
     profile.homeFloor = null;
+    profile.homeWing = '';
     profile.homeCabin = '';
     await profile.save();
   }
@@ -90,6 +94,7 @@ async function createRoom(payload) {
     name: payload.name,
     code: payload.code.toUpperCase(),
     floor: payload.floor,
+    wing: payload.wing || 'NORTH',
     cabin: payload.cabin,
     capacity: payload.capacity,
     roomType: payload.roomType || ROOM_TYPES.CABIN,
@@ -121,8 +126,8 @@ async function createConferenceRoom(payload, actorUser) {
   for (const invitedId of payload.invitedInterviewerIds || []) {
     if (!creatorProfileId || String(invitedId) !== String(creatorProfileId)) {
       const inviteeConf = await findConferenceRoomForInterviewer(invitedId);
-      const inviteeLocked = await hasLockedSlot(invitedId);
-      if (inviteeConf || inviteeLocked) {
+      const inviteeOpen = await hasAvailableSlot(invitedId);
+      if (inviteeConf || !inviteeOpen) {
         continue;
       }
       pendingInvites.push(invitedId);
@@ -133,6 +138,7 @@ async function createConferenceRoom(payload, actorUser) {
     name: payload.name,
     code: payload.code.toUpperCase(),
     floor: payload.floor,
+    wing: payload.wing || 'NORTH',
     cabin: payload.cabin,
     capacity: payload.capacity || 6,
     roomType: panelMembers.length > 1 ? ROOM_TYPES.CONFERENCE_ROOM : ROOM_TYPES.CABIN,
@@ -172,8 +178,8 @@ async function inviteInterviewerToRoom(roomId, interviewerId, actorUser) {
     throw new ConflictError(`${invitee.fullName} is not currently available to join a room.`);
   }
 
-  if (await hasLockedSlot(invitee._id)) {
-    throw new ConflictError(`${invitee.fullName} has a locked/unavailable slot and cannot be added.`);
+  if (!(await hasAvailableSlot(invitee._id))) {
+    throw new ConflictError(`${invitee.fullName} does not have an available slot right now and cannot be added.`);
   }
 
   const existingConf = await findConferenceRoomForInterviewer(invitee._id, room._id);

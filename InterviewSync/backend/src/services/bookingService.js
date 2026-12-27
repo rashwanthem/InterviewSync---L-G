@@ -154,7 +154,7 @@ async function approveMatch({ candidateId, interviewerId, slotId, roomId, approv
       );
 
       if (!slot) {
-        throw new ConflictError('Selected availability slot was already booked or unlocked.');
+        throw new ConflictError('Selected availability slot is already booked or unavailable.');
       }
       acquired.slot = true;
 
@@ -197,6 +197,7 @@ async function approveMatch({ candidateId, interviewerId, slotId, roomId, approv
           },
         ],
         floor: room.floor,
+        wing: room.wing || '',
         cabin: room.cabin,
         matchScore: overlap.matchPercentage,
         matchingSkills: overlap.matchingSkills,
@@ -954,12 +955,12 @@ async function addPanelMember(interviewId, interviewerId, actorUser) {
     throw new ConflictError('Can only add panel members to an active or scheduled interview.');
   }
 
-  const coInterviewerLocked = await AvailabilitySlot.exists({
+  const coInterviewerHasOpenSlot = await AvailabilitySlot.exists({
     interviewerId,
-    status: SLOT_STATUS.LOCKED_AVAILABLE,
+    status: SLOT_STATUS.UNLOCKED,
   });
-  if (coInterviewerLocked) {
-    throw new ConflictError('Selected interviewer has a locked/unavailable slot and cannot be added as co-interviewer.');
+  if (!coInterviewerHasOpenSlot) {
+    throw new ConflictError('Selected interviewer does not have an available slot right now and cannot be added as co-interviewer.');
   }
 
   const existingConfRoom = await Room.findOne({
@@ -1140,6 +1141,7 @@ async function queueCandidateForInterviewer({ candidateId, interviewerId, approv
     assignmentStatus: ASSIGNMENT_STATUS.QUEUED,
     roomQueuePosition: queuedCount + 1,
     floor: room.floor,
+    wing: room.wing || '',
     cabin: room.cabin,
     matchScore: overlap.matchPercentage,
     matchingSkills: overlap.matchingSkills,

@@ -23,6 +23,7 @@ import {
 import Layout from '../components/Layout';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
+import ToastViewport from '../components/ToastViewport';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 
@@ -428,17 +429,12 @@ export default function AdminDashboard() {
         </>
       }
     >
-      {error && (
-        <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-[#DC2626]">
-          {error}
-        </div>
-      )}
-      {toast && (
-        <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-[#059669]">
-          <CheckCircle2 className="h-4 w-4" />
-          {toast}
-        </div>
-      )}
+      <ToastViewport
+        error={error}
+        toast={toast}
+        onDismissError={() => setError('')}
+        onDismissToast={() => setToast('')}
+      />
 
       {/* KPI Strip */}
       <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">

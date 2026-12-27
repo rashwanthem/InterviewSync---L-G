@@ -6,6 +6,7 @@ const roomSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true },
     code: { type: String, required: true, unique: true, uppercase: true, trim: true },
     floor: { type: Number, required: true, min: 1, index: true },
+    wing: { type: String, enum: ['NORTH', 'SOUTH'], default: 'NORTH', index: true },
     cabin: { type: String, required: true, trim: true },
     capacity: { type: Number, default: 2, min: 1 },
     roomType: {
@@ -43,6 +44,6 @@ const roomSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-roomSchema.index({ floor: 1, cabin: 1 }, { unique: true });
+roomSchema.index({ floor: 1, wing: 1, cabin: 1 }, { unique: true });
 
 module.exports = mongoose.model('Room', roomSchema);

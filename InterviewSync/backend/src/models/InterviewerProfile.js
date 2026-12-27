@@ -12,8 +12,10 @@ const interviewerProfileSchema = new mongoose.Schema(
     fullName: { type: String, required: true, trim: true },
     email: { type: String, required: true, lowercase: true, trim: true, unique: true },
     floor: { type: Number, default: null, min: 1 },
+    wing: { type: String, enum: ['NORTH', 'SOUTH', ''], default: '' },
     cabin: { type: String, default: '', trim: true },
     homeFloor: { type: Number, default: null },
+    homeWing: { type: String, enum: ['NORTH', 'SOUTH', ''], default: '' },
     homeCabin: { type: String, default: '', trim: true },
     preferredStacks: { type: [String], default: [] },
     eligibleRounds: {

@@ -95,6 +95,7 @@ const interviewSchema = new mongoose.Schema(
     roomQueuePosition: { type: Number, default: null },
     rejectionReason: { type: String, default: '', trim: true },
     floor: { type: Number, required: true },
+    wing: { type: String, enum: ['NORTH', 'SOUTH', ''], default: '' },
     cabin: { type: String, required: true },
     matchScore: { type: Number, default: 0, min: 0, max: 100 },
     matchingSkills: { type: [String], default: [] },

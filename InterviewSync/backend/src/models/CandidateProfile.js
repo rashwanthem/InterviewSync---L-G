@@ -22,6 +22,7 @@ const candidateProfileSchema = new mongoose.Schema(
     fullName: { type: String, required: true, trim: true },
     email: { type: String, required: true, lowercase: true, trim: true, index: true },
     phone: { type: String, default: '', trim: true, index: true },
+    collegeName: { type: String, default: '', trim: true },
     primaryTechStack: { type: [String], default: [] },
     secondaryTechStack: { type: [String], default: [] },
     experienceYears: { type: Number, default: 0, min: 0 },

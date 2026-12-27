@@ -15,30 +15,91 @@ const optionalUrl = z
   .trim()
   .optional()
   .transform((val) => val || '')
-  .refine((val) => val === '' || /^https?:\/\/.+/i.test(val), {
-    message: 'Links must start with http:// or https://.',
+  .refine(
+    (val) => {
+      if (val === '') return true;
+      try {
+        const parsed = new URL(val);
+        return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.includes('.');
+      } catch {
+        return false;
+      }
+    },
+    { message: 'Please enter a valid URL starting with http:// or https://.' }
+  );
+
+const strictEmail = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .email('Please enter a valid email address (e.g., name@company.com).')
+  .refine((val) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(val), {
+    message: 'Please enter a valid email address with a proper domain (e.g., name@company.com).',
   });
+
+const optionalPhone = z
+  .string()
+  .trim()
+  .optional()
+  .transform((val) => val || '')
+  .refine(
+    (val) => {
+      if (val === '') return true;
+      const digits = val.replace(/\D/g, '');
+      return /^[+]?[0-9\s\-()]+$/.test(val) && digits.length >= 7 && digits.length <= 15;
+    },
+    { message: 'Please enter a valid phone number (7–15 digits).' }
+  );
+
+const wingEnum = z.enum(['NORTH', 'SOUTH'], {
+  errorMap: () => ({ message: 'Please select a wing (North or South).' }),
+});
+
+const time24h = z
+  .string()
+  .trim()
+  .regex(/^([01]\d|2[0-3]):([0-5]\d)$/, 'Please select a valid time (HH:mm).');
 
 // Public self-registration intentionally omits `role` so callers cannot escalate privileges.
 const registerSchema = z.object({
-  name: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(100),
-  email: z.string().trim().email('Please enter a valid email address.'),
-  password: z.string().min(6, 'Password must be at least 6 characters.').max(100),
-  phone: z.string().trim().max(25).optional().default(''),
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Full name must be at least 2 characters.')
+    .max(100, 'Full name must be 100 characters or fewer.'),
+  email: strictEmail,
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .max(100, 'Password must be 100 characters or fewer.'),
+  phone: optionalPhone,
+  collegeName: z
+    .string()
+    .trim()
+    .min(2, 'College name is required (at least 2 characters).')
+    .max(150, 'College name must be 150 characters or fewer.'),
   primaryTechStack: z.array(z.string().trim().min(1)).optional().default([]),
   secondaryTechStack: z.array(z.string().trim().min(1)).optional().default([]),
 });
 
 const adminCreateUserSchema = z.object({
-  name: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(100),
-  email: z.string().trim().email('Please enter a valid email address.'),
-  password: z.string().min(6, 'Password must be at least 6 characters.').max(100),
-  phone: z.string().trim().max(25).optional().default(''),
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Full name must be at least 2 characters.')
+    .max(100, 'Full name must be 100 characters or fewer.'),
+  email: strictEmail,
+  password: z
+    .string()
+    .min(8, 'Temporary password must be at least 8 characters.')
+    .max(100, 'Password must be 100 characters or fewer.'),
+  phone: optionalPhone,
   role: z.enum(Object.values(ROLES), { errorMap: () => ({ message: 'Please select a valid role.' }) }),
   status: z.enum(Object.values(USER_STATUS)).optional().default(USER_STATUS.ACTIVE),
   primaryTechStack: z.array(z.string().trim().min(1)).optional().default([]),
   secondaryTechStack: z.array(z.string().trim().min(1)).optional().default([]),
-  floor: z.number().int().min(1, 'Floor must be at least 1.').max(50).nullable().optional(),
+  floor: z.number().int().min(1, 'Floor must be at least 1.').max(50, 'Floor must be 50 or less.').nullable().optional(),
+  wing: z.enum(['NORTH', 'SOUTH', '']).optional().default(''),
   cabin: z.string().trim().max(30).optional().default(''),
   preferredStacks: z.array(z.string().trim().min(1)).optional().default([]),
   eligibleRounds: z.array(z.enum(Object.values(ROUNDS))).optional().default([]),
@@ -46,13 +107,13 @@ const adminCreateUserSchema = z.object({
 
 const adminUpdateUserSchema = z.object({
   name: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(100).optional(),
-  phone: z.string().trim().max(25).optional(),
+  phone: optionalPhone.optional(),
   role: z.enum(Object.values(ROLES)).optional(),
   status: z.enum(Object.values(USER_STATUS)).optional(),
 });
 
 const loginSchema = z.object({
-  email: z.string().trim().email('Please enter a valid email address.'),
+  email: strictEmail,
   password: z.string().min(1, 'Password is required.'),
 });
 
@@ -60,12 +121,18 @@ const changePasswordSchema = z.object({
   newPassword: z
     .string()
     .min(8, 'New password must be at least 8 characters.')
-    .max(100),
+    .max(100, 'Password must be 100 characters or fewer.'),
 });
 
 const updateCandidateProfileSchema = z.object({
   fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(100).optional(),
-  phone: z.string().trim().max(25).optional(),
+  phone: optionalPhone.optional(),
+  collegeName: z
+    .string()
+    .trim()
+    .min(2, 'College name is required (at least 2 characters).')
+    .max(150, 'College name must be 150 characters or fewer.')
+    .optional(),
   primaryTechStack: z
     .array(z.string().trim().min(1))
     .min(1, 'Add at least one primary tech skill.')
@@ -85,8 +152,9 @@ const updateCandidateProfileSchema = z.object({
 
 const updateInterviewerProfileSchema = z.object({
   fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(100).optional(),
-  floor: z.number().int().min(1, 'Floor must be at least 1.').max(50).optional(),
-  cabin: z.string().trim().min(1, 'Cabin number is required.').max(30).optional(),
+  floor: z.number().int().min(1, 'Floor must be at least 1.').max(50, 'Floor must be 50 or less.').optional(),
+  wing: wingEnum.optional(),
+  cabin: z.string().trim().min(1, 'Cabin / conference room name is required.').max(40).optional(),
   preferredStacks: z
     .array(z.string().trim().min(1))
     .min(1, 'Add at least one preferred tech stack.')
@@ -98,11 +166,16 @@ const updateInterviewerProfileSchema = z.object({
   defaultRoomId: z.string().trim().nullable().optional(),
 });
 
-const createSlotSchema = z.object({
-  label: z.string().trim().min(2, 'Slot label must be at least 2 characters.').max(80),
-  startTime: z.string().trim().min(3, 'Start time is required.').max(20),
-  endTime: z.string().trim().min(3, 'End time is required.').max(20),
-});
+const createSlotSchema = z
+  .object({
+    label: z.string().trim().min(2, 'Slot label must be at least 2 characters.').max(80),
+    startTime: time24h,
+    endTime: time24h,
+  })
+  .refine((data) => data.endTime > data.startTime, {
+    message: 'End time must be after start time.',
+    path: ['endTime'],
+  });
 
 const toggleSlotSchema = z.object({
   lock: z.boolean(),
@@ -120,8 +193,9 @@ const emergencySchema = z.object({
 const createRoomSchema = z.object({
   name: z.string().trim().min(2, 'Room name must be at least 2 characters.').max(80),
   code: z.string().trim().min(2, 'Room code must be at least 2 characters.').max(20),
-  floor: z.number().int().min(1, 'Floor must be at least 1.').max(50),
-  cabin: z.string().trim().min(1, 'Cabin number is required.').max(30),
+  floor: z.number().int().min(1, 'Floor must be at least 1.').max(50, 'Floor must be 50 or less.'),
+  wing: wingEnum,
+  cabin: z.string().trim().min(1, 'Cabin / room name is required.').max(40),
   capacity: z.number().int().min(1, 'Capacity must be at least 1.').max(50).default(2),
   roomType: z.enum(Object.values(ROOM_TYPES)).optional().default(ROOM_TYPES.CABIN),
 });
@@ -191,8 +265,9 @@ const queueForInterviewerSchema = z.object({
 const createConferenceRoomSchema = z.object({
   name: z.string().trim().min(2, 'Conference room name must be at least 2 characters.').max(80),
   code: z.string().trim().min(2, 'Room code must be at least 2 characters.').max(20),
-  floor: z.number().int().min(1, 'Floor must be at least 1.').max(50),
-  cabin: z.string().trim().min(1, 'Location / room number is required.').max(30),
+  floor: z.number().int().min(1, 'Floor must be at least 1.').max(50, 'Floor must be 50 or less.'),
+  wing: wingEnum,
+  cabin: z.string().trim().min(1, 'Cabin / conference room name is required.').max(40),
   capacity: z.number().int().min(2, 'Conference capacity must be at least 2.').max(50).default(6),
   invitedInterviewerIds: z.array(z.string().trim().min(1)).optional().default([]),
 });

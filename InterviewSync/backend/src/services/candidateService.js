@@ -179,8 +179,15 @@ async function getCandidateRoutingByUserId(userId) {
   });
 
   // Mask final selection/rejection outcomes until HR explicitly releases results.
+  const lastCompletedRound = completedInterviews[0]?.round || null;
+  const visibleCurrentRound =
+    !isReleased && !hasAcceptedNextRound && lastCompletedRound
+      ? lastCompletedRound
+      : candidate.currentRound;
+
   const sanitizedCandidate = {
     ...candidate,
+    currentRound: visibleCurrentRound,
     resultVisibility: candidate.resultVisibility || RESULT_VISIBILITY.HIDDEN,
     resultStatus: isReleased ? candidate.status : 'PENDING_HR_RELEASE',
     status: !isReleased && isTerminalOutcome ? 'PENDING_HR_RELEASE' : candidate.status,
@@ -190,6 +197,7 @@ async function getCandidateRoutingByUserId(userId) {
       ? 'CONFIRMED'
       : 'WAITING_IN_QUEUE',
     assignedFloor: awaitingConfirmation ? null : candidate.assignedFloor,
+    assignedWing: awaitingConfirmation ? '' : assignedInterview?.wing || '',
     assignedCabin: awaitingConfirmation ? '' : candidate.assignedCabin,
     assignedRoomId: awaitingConfirmation ? null : candidate.assignedRoomId,
     assignedInterviewId: awaitingConfirmation ? null : assignedInterview,
@@ -209,6 +217,7 @@ async function updateCandidateProfile(userId, payload) {
 
   if (payload.fullName !== undefined) candidate.fullName = payload.fullName;
   if (payload.phone !== undefined) candidate.phone = payload.phone;
+  if (payload.collegeName !== undefined) candidate.collegeName = payload.collegeName;
   if (payload.primaryTechStack !== undefined) {
     candidate.primaryTechStack = normalizeSkillList(payload.primaryTechStack);
   }

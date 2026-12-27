@@ -104,6 +104,7 @@ async function updateInterviewerProfile(userId, payload) {
 
   if (payload.fullName !== undefined) profile.fullName = payload.fullName;
   if (payload.floor !== undefined) profile.floor = payload.floor;
+  if (payload.wing !== undefined) profile.wing = payload.wing;
   if (payload.cabin !== undefined) profile.cabin = payload.cabin;
   if (payload.preferredStacks !== undefined) {
     profile.preferredStacks = normalizeSkillList(payload.preferredStacks);
@@ -113,6 +114,38 @@ async function updateInterviewerProfile(userId, payload) {
   }
   if (payload.defaultRoomId !== undefined) {
     profile.defaultRoomId = payload.defaultRoomId || null;
+  }
+
+  // Ensure every interviewer's saved floor + wing + cabin exists as a bookable Room record.
+  if (
+    !profile.defaultRoomId &&
+    profile.floor !== null &&
+    profile.floor !== undefined &&
+    profile.cabin &&
+    String(profile.cabin).trim().length > 0
+  ) {
+    const wing = profile.wing || 'NORTH';
+    const cabin = String(profile.cabin).trim();
+    let room = await Room.findOne({ floor: profile.floor, wing, cabin });
+    if (!room) {
+      const code = `F${profile.floor}-${wing[0]}-${cabin.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()}`;
+      const existingByCode = await Room.findOne({ code });
+      room =
+        existingByCode ||
+        (await Room.create({
+          name: `Cabin ${cabin}`,
+          code,
+          floor: profile.floor,
+          wing,
+          cabin,
+          capacity: 2,
+          roomType: 'CABIN',
+          status: ROOM_STATUS.AVAILABLE,
+          createdByInterviewerId: profile._id,
+          panelMembers: [profile._id],
+        }));
+    }
+    profile.defaultRoomId = room._id;
   }
 
   await profile.save();
@@ -126,13 +159,14 @@ async function tryActivateOnboardedInterviewer(userId) {
     return;
   }
   const profile = await InterviewerProfile.findOne({ userId })
-    .select('floor cabin eligibleRounds unavailableForDay activeInterviewId')
+    .select('floor wing cabin eligibleRounds unavailableForDay activeInterviewId')
     .lean();
   if (!profile) return;
 
   const hasLocation =
     profile.floor !== null &&
     profile.floor !== undefined &&
+    Boolean(profile.wing) &&
     String(profile.cabin || '').trim().length > 0;
   const hasRounds = Array.isArray(profile.eligibleRounds) && profile.eligibleRounds.length > 0;
   const hasUnlocked = await AvailabilitySlot.exists({

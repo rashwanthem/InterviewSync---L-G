@@ -63,6 +63,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [collegeName, setCollegeName] = useState('');
   const [primaryStackInput, setPrimaryStackInput] = useState('React, Node.js, MongoDB');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -82,11 +83,17 @@ export default function LoginPage() {
           .split(',')
           .map((item) => item.trim())
           .filter(Boolean);
+        if (collegeName.trim().length < 2) {
+          setError('Please enter your college name (at least 2 characters).');
+          setSubmitting(false);
+          return;
+        }
         loggedInUser = await register({
           name,
           email,
           password,
           phone,
+          collegeName: collegeName.trim(),
           primaryTechStack,
         });
       }
@@ -262,6 +269,18 @@ export default function LoginPage() {
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       placeholder="+91 98765 43210"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                      College Name *
+                    </label>
+                    <input
+                      className="input-field"
+                      value={collegeName}
+                      onChange={(e) => setCollegeName(e.target.value)}
+                      placeholder="e.g., NIT Surathkal"
+                      required
                     />
                   </div>
                   <div>

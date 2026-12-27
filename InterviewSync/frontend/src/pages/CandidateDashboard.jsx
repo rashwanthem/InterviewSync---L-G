@@ -10,6 +10,7 @@ import {
 import Layout from '../components/Layout';
 import StatusBadge from '../components/StatusBadge';
 import CandidateLinks from '../components/CandidateLinks';
+import ToastViewport from '../components/ToastViewport';
 import { apiRequest } from '../api/client';
 
 export default function CandidateDashboard() {
@@ -42,6 +43,7 @@ export default function CandidateDashboard() {
       setForm({
         fullName: cand.fullName || '',
         phone: cand.phone || '',
+        collegeName: cand.collegeName || '',
         primaryTechStack: (cand.primaryTechStack || []).join(', '),
         secondaryTechStack: (cand.secondaryTechStack || []).join(', '),
         experienceYears: cand.experienceYears || 0,
@@ -72,6 +74,7 @@ export default function CandidateDashboard() {
       const payload = {
         fullName: form.fullName,
         phone: form.phone,
+        collegeName: String(form.collegeName || '').trim(),
         primaryTechStack: form.primaryTechStack
           .split(',')
           .map((s) => s.trim())
@@ -125,17 +128,12 @@ export default function CandidateDashboard() {
         </button>
       }
     >
-      {error && (
-        <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-          {error}
-        </div>
-      )}
-      {toast && (
-        <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-          <CheckCircle2 className="h-4 w-4" />
-          {toast}
-        </div>
-      )}
+      <ToastViewport
+        error={error}
+        toast={toast}
+        onDismissError={() => setError('')}
+        onDismissToast={() => setToast('')}
+      />
 
       {/* Location Privacy Gate: awaiting interviewer acceptance vs confirmed Floor/Cabin */}
       {candidate?.routingStatus === 'AWAITING_INTERVIEWER_CONFIRMATION' ? (
@@ -172,7 +170,9 @@ export default function CandidateDashboard() {
                     You Are Assigned — Please Proceed Now
                   </p>
                   <p className="mt-0.5 text-xl font-extrabold text-slate-900">
-                    Floor {candidate.assignedFloor}, Cabin {candidate.assignedCabin}
+                    Floor {candidate.assignedFloor}
+                    {candidate.assignedWing ? `, ${candidate.assignedWing === 'NORTH' ? 'North' : 'South'} Wing` : ''}
+                    , Cabin {candidate.assignedCabin}
                   </p>
                   <p className="mt-0.5 text-sm text-slate-700">
                     Round:{' '}
@@ -247,7 +247,11 @@ export default function CandidateDashboard() {
           <p className="mt-1.5 flex items-center gap-1.5 text-lg font-bold text-slate-900">
             <MapPin className="h-4 w-4 text-brand-600" />
             {candidate?.assignedFloor
-              ? `Floor ${candidate.assignedFloor}, Cabin ${candidate.assignedCabin}`
+              ? `Floor ${candidate.assignedFloor}${
+                  candidate.assignedWing
+                    ? `, ${candidate.assignedWing === 'NORTH' ? 'North' : 'South'} Wing`
+                    : ''
+                }, Cabin ${candidate.assignedCabin}`
               : 'Lobby Waiting Area'}
           </p>
           {candidate?.assignedInterviewId?.interviewerId?.fullName && (
@@ -284,6 +288,18 @@ export default function CandidateDashboard() {
                   className="input-field"
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  College Name *
+                </label>
+                <input
+                  className="input-field"
+                  value={form.collegeName || ''}
+                  onChange={(e) => setForm({ ...form, collegeName: e.target.value })}
+                  placeholder="e.g., NIT Surathkal"
+                  required
                 />
               </div>
               <div>
@@ -360,10 +376,45 @@ export default function CandidateDashboard() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
               <CandidateLinks links={candidate?.links} />
-              <button type="submit" disabled={saving} className="btn-primary">
-                <Save className="h-4 w-4" />
-                {saving ? 'Saving...' : 'Save Profile'}
-              </button>
+              {(() => {
+                const origFullName = String(candidate?.fullName || '').trim();
+                const origPhone = String(candidate?.phone || '').trim();
+                const origCollege = String(candidate?.collegeName || '').trim();
+                const origPrimary = (candidate?.primaryTechStack || []).join(', ').trim();
+                const origSecondary = (candidate?.secondaryTechStack || []).join(', ').trim();
+                const origExp = String(candidate?.experienceYears ?? 0);
+                const origLinkedin = String(candidate?.links?.linkedin || '').trim();
+                const origLeetcode = String(candidate?.links?.leetcode || '').trim();
+                const origGithub = String(candidate?.links?.github || '').trim();
+                const origPortfolio = String(candidate?.links?.portfolio || '').trim();
+
+                const hasProfileChanges =
+                  String(form.fullName || '').trim() !== origFullName ||
+                  String(form.phone || '').trim() !== origPhone ||
+                  String(form.collegeName || '').trim() !== origCollege ||
+                  String(form.primaryTechStack || '').trim() !== origPrimary ||
+                  String(form.secondaryTechStack || '').trim() !== origSecondary ||
+                  String(form.experienceYears ?? 0) !== origExp ||
+                  String(form.linkedin || '').trim() !== origLinkedin ||
+                  String(form.leetcode || '').trim() !== origLeetcode ||
+                  String(form.github || '').trim() !== origGithub ||
+                  String(form.portfolio || '').trim() !== origPortfolio;
+
+                return (
+                  <button
+                    type="submit"
+                    disabled={saving || !hasProfileChanges}
+                    className={
+                      saving || !hasProfileChanges
+                        ? 'inline-flex cursor-not-allowed items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-400'
+                        : 'btn-primary'
+                    }
+                  >
+                    <Save className="h-4 w-4" />
+                    {saving ? 'Saving...' : 'Save Profile'}
+                  </button>
+                );
+              })()}
             </div>
           </form>
         </div>

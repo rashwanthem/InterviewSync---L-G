@@ -58,6 +58,7 @@ async function registerUser(payload) {
     status: USER_STATUS.ACTIVE,
     isActive: true,
     phone: payload.phone || '',
+    collegeName: payload.collegeName || '',
   });
 
   await CandidateProfile.create({
@@ -65,6 +66,7 @@ async function registerUser(payload) {
     fullName: payload.name,
     email,
     phone: payload.phone || '',
+    collegeName: payload.collegeName || '',
     primaryTechStack: normalizeSkillList(payload.primaryTechStack),
     secondaryTechStack: normalizeSkillList(payload.secondaryTechStack),
     currentRound: ROUNDS.TECH_1,
@@ -143,12 +145,13 @@ async function changePassword(userId, { newPassword }) {
       user.isActive = true;
     } else if (user.role === ROLES.INTERVIEWER) {
       const ivProfile = await InterviewerProfile.findOne({ userId: user._id })
-        .select('_id floor cabin eligibleRounds unavailableForDay activeInterviewId')
+        .select('_id floor wing cabin eligibleRounds unavailableForDay activeInterviewId')
         .lean();
       if (ivProfile) {
         const hasLocation =
           ivProfile.floor !== null &&
           ivProfile.floor !== undefined &&
+          Boolean(ivProfile.wing) &&
           String(ivProfile.cabin || '').trim().length > 0;
         const hasRounds =
           Array.isArray(ivProfile.eligibleRounds) && ivProfile.eligibleRounds.length > 0;

@@ -14,6 +14,36 @@ const {
 /**
  * Pure ranking helper kept separate from DB access for easy unit testing.
  */
+function toMinutes(hhmm) {
+  const parts = String(hhmm || '').split(':');
+  if (parts.length !== 2) return null;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  return h * 60 + m;
+}
+
+function pickCurrentOrNextSlot(slots) {
+  if (!Array.isArray(slots) || slots.length === 0) return null;
+  const now = new Date();
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+  const sorted = [...slots].sort((a, b) => (toMinutes(a.startTime) ?? 0) - (toMinutes(b.startTime) ?? 0));
+
+  const ongoingNow = sorted.find((s) => {
+    const start = toMinutes(s.startTime);
+    const end = toMinutes(s.endTime);
+    return start !== null && end !== null && start <= nowMinutes && nowMinutes < end;
+  });
+  if (ongoingNow) return ongoingNow;
+
+  const upcoming = sorted.find((s) => {
+    const start = toMinutes(s.startTime);
+    return start !== null && start > nowMinutes;
+  });
+  return upcoming || sorted[0];
+}
+
 function buildRankedSuggestions({ candidate, interviewers, slotsByInterviewer, rooms }) {
   const availableRooms = rooms.filter((room) => room.status === ROOM_STATUS.AVAILABLE);
   if (availableRooms.length === 0) {
@@ -32,7 +62,8 @@ function buildRankedSuggestions({ candidate, interviewers, slotsByInterviewer, r
     if (!eligible) continue;
 
     const openSlots = slotsByInterviewer.get(interviewer._id.toString()) || [];
-    if (openSlots.length === 0) continue;
+    const chosenSlot = pickCurrentOrNextSlot(openSlots);
+    if (!chosenSlot) continue;
 
     const overlap = calculateSkillOverlap(
       candidate.primaryTechStack,
@@ -69,10 +100,10 @@ function buildRankedSuggestions({ candidate, interviewers, slotsByInterviewer, r
         eligibleRounds: interviewer.eligibleRounds,
       },
       slot: {
-        id: openSlots[0]._id.toString(),
-        label: openSlots[0].label,
-        startTime: openSlots[0].startTime,
-        endTime: openSlots[0].endTime,
+        id: chosenSlot._id.toString(),
+        label: chosenSlot.label,
+        startTime: chosenSlot.startTime,
+        endTime: chosenSlot.endTime,
       },
       room: {
         id: chosenRoom._id.toString(),

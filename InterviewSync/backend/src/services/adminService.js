@@ -44,11 +44,17 @@ async function getMissingProfileSteps(user, interviewerProfile = null, available
     const iv =
       interviewerProfile ||
       (await InterviewerProfile.findOne({ userId: user._id })
-        .select('floor cabin eligibleRounds unavailableForDay')
+        .select('floor wing cabin eligibleRounds unavailableForDay')
         .lean());
 
-    if (!iv || iv.floor === null || iv.floor === undefined || !String(iv.cabin || '').trim()) {
-      missing.push('set floor & cabin');
+    if (
+      !iv ||
+      iv.floor === null ||
+      iv.floor === undefined ||
+      !iv.wing ||
+      !String(iv.cabin || '').trim()
+    ) {
+      missing.push('set floor, wing & cabin');
     }
     if (!iv || !Array.isArray(iv.eligibleRounds) || iv.eligibleRounds.length === 0) {
       missing.push('select eligible round(s)');
@@ -78,7 +84,7 @@ async function listUsers(excludeUserId = null) {
       .select('userId isDuplicateFlag duplicateReasons currentRound status')
       .lean(),
     InterviewerProfile.find()
-      .select('userId floor cabin eligibleRounds isCurrentlyFree emergencyMode unavailableForDay')
+      .select('userId floor wing cabin eligibleRounds isCurrentlyFree emergencyMode unavailableForDay')
       .lean(),
     AvailabilitySlot.find({ status: SLOT_STATUS.UNLOCKED })
       .select('interviewerId')
@@ -115,6 +121,7 @@ async function listUsers(excludeUserId = null) {
         interviewerSummary: interviewer
           ? {
               floor: interviewer.floor,
+              wing: interviewer.wing || '',
               cabin: interviewer.cabin,
               isCurrentlyFree: interviewer.isCurrentlyFree,
               emergencyMode: interviewer.emergencyMode,
@@ -171,6 +178,7 @@ async function createUserByAdmin(payload, actor) {
       fullName: payload.name,
       email,
       floor: payload.floor ?? null,
+      wing: payload.wing || '',
       cabin: payload.cabin || '',
       preferredStacks: normalizeSkillList(payload.preferredStacks),
       eligibleRounds: Array.isArray(payload.eligibleRounds) ? payload.eligibleRounds : [],
@@ -364,6 +372,26 @@ async function deleteUserByAdmin(targetUserId, actor) {
         ]);
       }
 
+      await Room.updateMany(
+        {
+          $or: [
+            { panelMembers: interviewerProfile._id },
+            { pendingInvites: interviewerProfile._id },
+          ],
+        },
+        {
+          $pull: {
+            panelMembers: interviewerProfile._id,
+            pendingInvites: interviewerProfile._id,
+          },
+        },
+        opts
+      );
+      await Room.updateMany(
+        { createdByInterviewerId: interviewerProfile._id },
+        { $set: { createdByInterviewerId: null } },
+        opts
+      );
       await AvailabilitySlot.deleteMany({ interviewerId: interviewerProfile._id }, opts);
     }
 
