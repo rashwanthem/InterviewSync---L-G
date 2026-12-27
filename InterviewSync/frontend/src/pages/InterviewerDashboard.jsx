@@ -34,6 +34,7 @@ export default function InterviewerDashboard() {
   const [profileForm, setProfileForm] = useState({
     floor: 3,
     cabin: '301',
+    defaultRoomId: '',
     preferredStacks: '',
     eligibleRounds: [],
   });
@@ -61,8 +62,9 @@ export default function InterviewerDashboard() {
   const [rejectReason, setRejectReason] = useState('');
   const [rejectError, setRejectError] = useState('');
 
-  // Conference rooms
+  // Conference rooms & all rooms for location selector
   const [conferenceRooms, setConferenceRooms] = useState([]);
+  const [allRooms, setAllRooms] = useState([]);
   const [allInterviewers, setAllInterviewers] = useState([]);
   const [createRoomOpen, setCreateRoomOpen] = useState(false);
   const [createRoomError, setCreateRoomError] = useState('');
@@ -91,11 +93,13 @@ export default function InterviewerDashboard() {
         apiRequest('/interviewers').catch(() => []),
       ]);
       setDashboard(data);
+      setAllRooms(roomsData);
       setConferenceRooms(roomsData.filter((r) => r.roomType === 'CONFERENCE_ROOM'));
       setAllInterviewers(interviewersData);
       setProfileForm({
-        floor: data.profile.floor,
-        cabin: data.profile.cabin,
+        floor: data.profile.floor ?? '',
+        cabin: data.profile.cabin || '',
+        defaultRoomId: data.profile.defaultRoomId?._id || data.profile.defaultRoomId || '',
         preferredStacks: (data.profile.preferredStacks || []).join(', '),
         eligibleRounds: data.profile.eligibleRounds || [],
       });
@@ -151,6 +155,7 @@ export default function InterviewerDashboard() {
         body: {
           floor: Number(profileForm.floor),
           cabin: profileForm.cabin,
+          defaultRoomId: profileForm.defaultRoomId || null,
           preferredStacks: profileForm.preferredStacks
             .split(',')
             .map((s) => s.trim())
@@ -292,11 +297,55 @@ export default function InterviewerDashboard() {
     }
   };
 
+  const handleAcceptRoomInvite = async (roomId) => {
+    setError('');
+    try {
+      await apiRequest(`/rooms/${roomId}/accept`, { method: 'POST' });
+      notify('Invite accepted! Your location has temporarily shifted to this conference room.');
+      loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleRejectRoomInvite = async (roomId) => {
+    setError('');
+    try {
+      await apiRequest(`/rooms/${roomId}/reject`, { method: 'POST' });
+      notify('Conference room invite declined.');
+      loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleLeaveConferenceRoom = async (roomId) => {
+    setError('');
+    try {
+      await apiRequest(`/rooms/${roomId}/leave`, { method: 'POST' });
+      notify('Left conference room. Your location has been restored.');
+      loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleRemoveRoomMember = async (roomId, interviewerId, name) => {
+    setError('');
+    try {
+      await apiRequest(`/rooms/${roomId}/members/${interviewerId}`, { method: 'DELETE' });
+      notify(`Removed ${name || 'interviewer'} from conference room (home location restored).`);
+      loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   const handleJoinConferenceRoom = async (roomId) => {
     setError('');
     try {
       await apiRequest(`/rooms/${roomId}/join`, { method: 'POST' });
-      notify('Joined conference room.');
+      notify('Joined conference room! Your location has temporarily shifted here.');
       loadDashboard();
     } catch (err) {
       setError(err.message);
@@ -346,6 +395,28 @@ export default function InterviewerDashboard() {
     });
   };
 
+  const handleToggleUnavailableForDay = async () => {
+    setError('');
+    const nextUnavailable = !dashboard?.profile?.unavailableForDay;
+    try {
+      await apiRequest('/interviewers/me/unavailable-day', {
+        method: 'POST',
+        body: {
+          unavailable: nextUnavailable,
+          reason: nextUnavailable ? 'Not available for the whole day' : '',
+        },
+      });
+      notify(
+        nextUnavailable
+          ? 'Marked as not available for the whole day. HR cannot assign or invite you today.'
+          : 'You are now marked available again for today.'
+      );
+      loadDashboard();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
   const handleTriggerEmergency = async () => {
     setEmergencyError('');
     if (emergencyReason.trim().length < 3) {
@@ -378,9 +449,28 @@ export default function InterviewerDashboard() {
   return (
     <Layout
       title={`Panel: ${dashboard?.profile.fullName}`}
-      subtitle={`Floor ${dashboard?.profile.floor}, Cabin ${dashboard?.profile.cabin} • Manage slots, tech tags, and live evaluations.`}
+      subtitle={`${
+        dashboard?.profile.floor && dashboard?.profile.cabin
+          ? `Floor ${dashboard.profile.floor}, Cabin ${dashboard.profile.cabin}`
+          : 'Location not set — please complete your profile'
+      }${
+        dashboard?.profile.homeFloor
+          ? ` (Temporarily in conference — Home: Floor ${dashboard.profile.homeFloor}, Cabin ${dashboard.profile.homeCabin})`
+          : ''
+      } • Manage slots, location, and evaluations.`}
       actions={
         <>
+          <button
+            type="button"
+            onClick={handleToggleUnavailableForDay}
+            className={
+              dashboard?.profile.unavailableForDay ? 'btn-success' : 'btn-warning'
+            }
+          >
+            {dashboard?.profile.unavailableForDay
+              ? 'Mark Available Again'
+              : 'Not Available for Whole Day'}
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -418,6 +508,40 @@ export default function InterviewerDashboard() {
           {toast}
         </div>
       )}
+
+      {dashboard?.profile.unavailableForDay && (
+        <div className="mb-6 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800">
+          <p className="font-bold">Marked as Not Available for Whole Day</p>
+          <p className="mt-0.5 text-xs">
+            You will appear as unavailable to HR and cannot be added to interviews or conference
+            rooms today. Click <strong>Mark Available Again</strong> above to resume.
+          </p>
+        </div>
+      )}
+
+      {(() => {
+        const p = dashboard?.profile;
+        if (p?.unavailableForDay) return null;
+        const missing = [];
+        if (!p?.floor || !String(p?.cabin || '').trim()) missing.push('Floor & Cabin');
+        if (!Array.isArray(p?.eligibleRounds) || p.eligibleRounds.length === 0) {
+          missing.push('Eligible Round(s) (TECH / HR)');
+        }
+        const hasUnlocked = (dashboard?.slots || []).some((s) => s.status === 'UNLOCKED');
+        if (!hasUnlocked && !p?.unavailableForDay) {
+          missing.push('At least one AVAILABLE slot (or mark Not Available for Whole Day)');
+        }
+        if (missing.length === 0) return null;
+        return (
+          <div className="mb-6 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-sm text-indigo-900">
+            <p className="font-bold">Complete your profile to activate your account</p>
+            <p className="mt-1 text-xs text-indigo-800">
+              Still needed: <strong>{missing.join(' • ')}</strong>. Once completed, your account
+              automatically switches to <strong>ACTIVE</strong> so HR can schedule interviews with you.
+            </p>
+          </div>
+        );
+      })()}
 
       {dashboard?.profile.emergencyMode && (
         <div className="mb-6 rounded-2xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-800">
@@ -604,21 +728,37 @@ export default function InterviewerDashboard() {
               <div>
                 <h3 className="text-lg font-bold text-slate-900">Conference Rooms</h3>
                 <p className="text-xs text-slate-500">
-                  Assemble multiple interviewers in one room. Any member can invite others or delete
-                  the room.
+                  Assemble multiple interviewers in one room. Owners invite available interviewers
+                  and manage members; interviewers can only belong to one conference room at a time.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setCreateRoomError('');
-                  setCreateRoomOpen(true);
-                }}
-                className="btn-secondary !px-3 !py-1.5 text-xs"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Create Room
-              </button>
+              {(() => {
+                const myId = String(dashboard.profile._id);
+                const myConfRoom = conferenceRooms.find((r) =>
+                  (r.panelMembers || []).some((m) => String(m._id || m) === myId)
+                );
+                if (myConfRoom) {
+                  return (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">
+                      <Users className="h-3.5 w-3.5" />
+                      In {myConfRoom.name}
+                    </span>
+                  );
+                }
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreateRoomError('');
+                      setCreateRoomOpen(true);
+                    }}
+                    className="btn-secondary !px-3 !py-1.5 text-xs"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Create Room
+                  </button>
+                );
+              })()}
             </div>
 
             {conferenceRooms.length === 0 ? (
@@ -629,32 +769,71 @@ export default function InterviewerDashboard() {
               />
             ) : (
               <div className="grid gap-4 md:grid-cols-2">
-                {conferenceRooms.map((room) => {
-                  const members = room.panelMembers || [];
-                  const isMember = members.some(
-                    (m) => String(m._id || m) === String(dashboard.profile._id)
+                {(() => {
+                  const myId = String(dashboard.profile._id);
+                  const myActiveConfRoom = conferenceRooms.find((r) =>
+                    (r.panelMembers || []).some((m) => String(m._id || m) === myId)
                   );
-                  const memberIds = new Set(members.map((m) => String(m._id || m)));
-                  const invitable = allInterviewers.filter(
-                    (iv) => !memberIds.has(String(iv._id))
-                  );
+                  const inAnyConfRoomIds = new Set();
+                  for (const cr of conferenceRooms) {
+                    for (const pm of cr.panelMembers || []) {
+                      inAnyConfRoomIds.add(String(pm._id || pm));
+                    }
+                  }
+
+                  return conferenceRooms.map((room) => {
+                    const members = room.panelMembers || [];
+                    const pendingInvites = room.pendingInvites || [];
+                    const ownerId = String(room.createdByInterviewerId?._id || room.createdByInterviewerId || '');
+                    const isOwner = Boolean(ownerId) && ownerId === myId;
+                    const isMember = members.some((m) => String(m._id || m) === myId);
+                    const isInvited = pendingInvites.some((p) => String(p._id || p) === myId);
+                    const inAnotherConfRoom =
+                      Boolean(myActiveConfRoom) && String(myActiveConfRoom._id) !== String(room._id);
+                    const hasActiveCandidate = (dashboard.activeInterviews || []).length > 0;
+                    const memberIds = new Set(members.map((m) => String(m._id || m)));
+                    const invitedIds = new Set(pendingInvites.map((p) => String(p._id || p)));
+                    const invitable = allInterviewers.filter((iv) => {
+                      const hasLockedSlot = (iv.slots || []).some(
+                        (s) => s.status === 'LOCKED_AVAILABLE'
+                      );
+                      return (
+                        !memberIds.has(String(iv._id)) &&
+                        !invitedIds.has(String(iv._id)) &&
+                        !inAnyConfRoomIds.has(String(iv._id)) &&
+                        iv.isCurrentlyFree &&
+                        !iv.emergencyMode &&
+                        !iv.unavailableForDay &&
+                        !hasLockedSlot
+                      );
+                    });
+                    const roomLabel = members.length > 1 ? 'CONFERENCE ROOM' : 'CABIN';
 
                   return (
                     <div
                       key={room._id}
                       className={`card animate-card-in card-interactive overflow-hidden border-2 ${
-                        isMember ? 'border-violet-300 bg-violet-50/25' : 'border-[#E5E7EB]'
+                        isInvited
+                          ? 'border-amber-300 bg-amber-50/30'
+                          : isMember
+                          ? 'border-violet-300 bg-violet-50/25'
+                          : 'border-[#E5E7EB]'
                       }`}
                     >
                       <div
                         className={`h-1.5 w-full ${
-                          isMember ? 'bg-violet-600' : 'bg-slate-300'
+                          isInvited ? 'bg-[#D97706]' : isMember ? 'bg-violet-600' : 'bg-slate-300'
                         }`}
                       />
                       <div className="p-4">
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <h4 className="text-sm font-bold text-slate-900">{room.name}</h4>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h4 className="text-sm font-bold text-slate-900">{room.name}</h4>
+                              <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[9px] font-bold text-violet-700">
+                                {roomLabel}
+                              </span>
+                            </div>
                             <p className="text-xs text-slate-500">
                               {room.code} • Floor {room.floor}, {room.cabin} • {members.length}/
                               {room.capacity} joined
@@ -663,38 +842,114 @@ export default function InterviewerDashboard() {
                           <StatusBadge value={room.status} />
                         </div>
 
+                        {/* Current Candidate in room if occupied */}
+                        {room.currentInterviewId?.candidateId?.fullName && (
+                          <div className="mt-2.5 rounded-lg border border-indigo-200 bg-indigo-50/60 px-2.5 py-1.5 text-[11px] font-semibold text-[#4F46E5]">
+                            Candidate here: {room.currentInterviewId.candidateId.fullName} (
+                            {room.currentInterviewId.round})
+                          </div>
+                        )}
+
+                        {/* Roster of assembled interviewers */}
                         <div className="mt-3 flex flex-wrap gap-1.5">
                           {members.length === 0 ? (
                             <span className="text-xs text-slate-400">No interviewers joined yet</span>
                           ) : (
-                            members.map((m) => (
-                              <span
-                                key={m._id || m}
-                                className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-violet-800"
-                              >
-                                <Users className="h-3 w-3" />
-                                {m.fullName || 'Interviewer'}
-                              </span>
-                            ))
+                            members.map((m) => {
+                              const mId = String(m._id || m);
+                              const mIsOwner = Boolean(ownerId) && mId === ownerId;
+                              return (
+                                <span
+                                  key={mId}
+                                  className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-violet-800"
+                                >
+                                  <Users className="h-3 w-3" />
+                                  {m.fullName || 'Interviewer'}
+                                  {mIsOwner && (
+                                    <span className="rounded bg-violet-100 px-1 text-[9px] font-bold text-violet-700">
+                                      Owner
+                                    </span>
+                                  )}
+                                  {isOwner && !mIsOwner && (
+                                    <button
+                                      type="button"
+                                      title="Remove from room"
+                                      onClick={() =>
+                                        handleRemoveRoomMember(room._id, mId, m.fullName)
+                                      }
+                                      className="ml-0.5 rounded-full px-1 text-rose-500 hover:bg-rose-100 hover:text-[#DC2626]"
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </span>
+                              );
+                            })
                           )}
+                          {pendingInvites.map((p) => (
+                            <span
+                              key={p._id || p}
+                              className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-[#D97706]"
+                            >
+                              {p.fullName || 'Invited'} (Pending)
+                            </span>
+                          ))}
                         </div>
 
-                        {!isMember ? (
+                        {isInvited ? (
+                          <div className="mt-3 flex gap-2 border-t border-amber-200 pt-3">
+                            <button
+                              type="button"
+                              disabled={hasActiveCandidate || inAnotherConfRoom}
+                              onClick={() => handleAcceptRoomInvite(room._id)}
+                              className="btn-success flex-1 !py-1.5 text-xs"
+                              title={
+                                inAnotherConfRoom
+                                  ? `Already in ${myActiveConfRoom.name}`
+                                  : hasActiveCandidate
+                                  ? 'Finish your current candidate before joining'
+                                  : 'Accept invite and temporarily move to this room'
+                              }
+                            >
+                              {inAnotherConfRoom ? 'In Another Room' : 'Accept Invite'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRejectRoomInvite(room._id)}
+                              className="btn-danger flex-1 !py-1.5 text-xs"
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        ) : !isMember ? (
                           <button
                             type="button"
+                            disabled={hasActiveCandidate || inAnotherConfRoom}
                             onClick={() => handleJoinConferenceRoom(room._id)}
+                            title={
+                              inAnotherConfRoom
+                                ? `Already in ${myActiveConfRoom.name}`
+                                : hasActiveCandidate
+                                ? 'Cannot join while you have an active candidate'
+                                : 'Join this conference room'
+                            }
                             className="btn-primary mt-3 w-full !py-1.5 text-xs"
                           >
                             <UserPlus className="h-3.5 w-3.5" />
-                            Join Room
+                            {inAnotherConfRoom
+                              ? `Already in ${myActiveConfRoom.name}`
+                              : hasActiveCandidate
+                              ? 'Busy with Candidate'
+                              : 'Join Conference'}
                           </button>
                         ) : (
                           <div className="mt-3 space-y-2 border-t border-[#E5E7EB] pt-3">
-                            {invitable.length > 0 && (
+                            {isOwner && (
                               <div className="flex gap-1.5">
                                 <select
-                                  aria-label="Invite interviewer"
-                                  className="input-field !py-1 text-xs"
+                                  aria-label="Add co-interviewer"
+                                  disabled={invitable.length === 0}
+                                  className="input-field !py-1 text-xs disabled:opacity-60"
                                   value={inviteChoice[room._id] || ''}
                                   onChange={(e) =>
                                     setInviteChoice((prev) => ({
@@ -703,7 +958,11 @@ export default function InterviewerDashboard() {
                                     }))
                                   }
                                 >
-                                  <option value="">Invite interviewer...</option>
+                                  <option value="">
+                                    {invitable.length === 0
+                                      ? 'No available interviewers'
+                                      : 'Add co-interviewer...'}
+                                  </option>
                                   {invitable.map((iv) => (
                                     <option key={iv._id} value={iv._id}>
                                       {iv.fullName} (F{iv.floor})
@@ -712,34 +971,40 @@ export default function InterviewerDashboard() {
                                 </select>
                                 <button
                                   type="button"
-                                  disabled={!inviteChoice[room._id]}
+                                  disabled={!inviteChoice[room._id] || invitable.length === 0}
                                   onClick={() => handleInviteToRoom(room._id)}
                                   className="btn-success !px-3 !py-1 text-xs"
                                 >
-                                  Invite
+                                  Request
                                 </button>
                               </div>
                             )}
-                            <button
-                              type="button"
-                              disabled={room.status === 'OCCUPIED'}
-                              onClick={() => setDeleteRoomTarget(room)}
-                              className="btn-danger w-full !py-1.5 text-xs"
-                              title={
-                                room.status === 'OCCUPIED'
-                                  ? 'Cannot delete while an interview is in progress'
-                                  : 'Delete this conference room'
-                              }
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Delete Conference Room
-                            </button>
+                            {isOwner ? (
+                              <button
+                                type="button"
+                                disabled={room.status === 'OCCUPIED'}
+                                onClick={() => setDeleteRoomTarget(room)}
+                                className="btn-danger w-full !py-1.5 text-xs"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Delete Conference Room
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleLeaveConferenceRoom(room._id)}
+                                className="btn-warning w-full !py-1.5 text-xs"
+                              >
+                                Leave Conference Room
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
                     </div>
                   );
-                })}
+                  });
+                })()}
               </div>
             )}
           </section>
@@ -861,8 +1126,37 @@ export default function InterviewerDashboard() {
           </div>
 
           <div className="card p-5">
-            <h3 className="text-sm font-bold text-slate-900">Stack, Cabin & Round Eligibility</h3>
+            <h3 className="text-sm font-bold text-slate-900">
+              Location, Stack &amp; Round Eligibility
+            </h3>
             <form onSubmit={handleSaveProfile} className="mt-4 space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Quick Select Cabin / Conference Room
+                </label>
+                <select
+                  className="input-field cursor-pointer"
+                  value={profileForm.defaultRoomId}
+                  onChange={(e) => {
+                    const roomId = e.target.value;
+                    const chosen = allRooms.find((r) => String(r._id) === String(roomId));
+                    setProfileForm((prev) => ({
+                      ...prev,
+                      defaultRoomId: roomId,
+                      floor: chosen ? chosen.floor : prev.floor,
+                      cabin: chosen ? chosen.cabin : prev.cabin,
+                    }));
+                  }}
+                >
+                  <option value="">Custom location (enter below)</option>
+                  {allRooms.map((room) => (
+                    <option key={room._id} value={room._id}>
+                      {room.name} — Floor {room.floor}, {room.cabin} (
+                      {room.roomType === 'CONFERENCE_ROOM' ? 'Conference' : 'Cabin'})
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-600">Floor</label>
@@ -872,14 +1166,19 @@ export default function InterviewerDashboard() {
                     className="input-field"
                     value={profileForm.floor}
                     onChange={(e) => setProfileForm({ ...profileForm, floor: e.target.value })}
+                    required
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">Cabin</label>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Cabin / Room Name
+                  </label>
                   <input
                     className="input-field"
+                    placeholder="e.g., 301 or CONF-A"
                     value={profileForm.cabin}
                     onChange={(e) => setProfileForm({ ...profileForm, cabin: e.target.value })}
+                    required
                   />
                 </div>
               </div>
@@ -922,10 +1221,42 @@ export default function InterviewerDashboard() {
                 </div>
               </div>
 
-              <button type="submit" className="btn-primary w-full !py-2 text-xs">
-                <Save className="h-3.5 w-3.5" />
-                Save Preferences
-              </button>
+              {(() => {
+                const p = dashboard?.profile;
+                const origFloor = String(p?.floor ?? '');
+                const origCabin = String(p?.cabin || '').trim();
+                const origRoomId = String(p?.defaultRoomId?._id || p?.defaultRoomId || '');
+                const origStacks = (p?.preferredStacks || []).join(', ').trim();
+                const origRounds = [...(p?.eligibleRounds || [])].sort().join(',');
+
+                const currFloor = String(profileForm.floor ?? '').trim();
+                const currCabin = String(profileForm.cabin || '').trim();
+                const currRoomId = String(profileForm.defaultRoomId || '');
+                const currStacks = String(profileForm.preferredStacks || '').trim();
+                const currRounds = [...(profileForm.eligibleRounds || [])].sort().join(',');
+
+                const hasProfileChanges =
+                  currFloor !== origFloor ||
+                  currCabin !== origCabin ||
+                  currRoomId !== origRoomId ||
+                  currStacks !== origStacks ||
+                  currRounds !== origRounds;
+
+                return (
+                  <button
+                    type="submit"
+                    disabled={!hasProfileChanges}
+                    className={`w-full !py-2 text-xs ${
+                      hasProfileChanges
+                        ? 'btn-primary'
+                        : 'inline-flex cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 px-4 py-2 font-semibold text-slate-400'
+                    }`}
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Save Preferences
+                  </button>
+                );
+              })()}
             </form>
           </div>
         </div>
@@ -1179,9 +1510,34 @@ export default function InterviewerDashboard() {
               Invite Co-Interviewers (Optional)
             </label>
             <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-xl border border-[#E5E7EB] p-2.5">
-              {allInterviewers
-                .filter((iv) => String(iv._id) !== String(dashboard.profile._id))
-                .map((iv) => {
+              {(() => {
+                const inAnyConfRoomIds = new Set();
+                for (const cr of conferenceRooms) {
+                  for (const pm of cr.panelMembers || []) {
+                    inAnyConfRoomIds.add(String(pm._id || pm));
+                  }
+                }
+                const eligibleForInvite = allInterviewers.filter((iv) => {
+                  const hasLockedSlot = (iv.slots || []).some(
+                    (s) => s.status === 'LOCKED_AVAILABLE'
+                  );
+                  return (
+                    String(iv._id) !== String(dashboard.profile._id) &&
+                    iv.isCurrentlyFree &&
+                    !iv.emergencyMode &&
+                    !iv.unavailableForDay &&
+                    !hasLockedSlot &&
+                    !inAnyConfRoomIds.has(String(iv._id))
+                  );
+                });
+                if (eligibleForInvite.length === 0) {
+                  return (
+                    <p className="py-2 text-center text-xs text-slate-400">
+                      No free, unlocked interviewers available to invite right now.
+                    </p>
+                  );
+                }
+                return eligibleForInvite.map((iv) => {
                   const checked = roomForm.invitedInterviewerIds.includes(iv._id);
                   return (
                     <label
@@ -1201,7 +1557,8 @@ export default function InterviewerDashboard() {
                       </span>
                     </label>
                   );
-                })}
+                });
+              })()}
             </div>
           </div>
 

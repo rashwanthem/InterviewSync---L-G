@@ -27,7 +27,7 @@ const requireAuth = asyncHandler(async (req, _res, next) => {
   }
 
   const isDisabled = user.status === USER_STATUS.DISABLED || user.isActive === false;
-  if (isDisabled) {
+  if (isDisabled && !user.onboardingPending) {
     throw new AuthError('Account has been disabled by an administrator');
   }
 

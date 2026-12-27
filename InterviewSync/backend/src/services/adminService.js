@@ -32,43 +32,98 @@ async function countActiveAdmins(excludeUserId = null) {
   return User.countDocuments(query);
 }
 
+async function getMissingProfileSteps(user, interviewerProfile = null, availableSlotCount = null) {
+  const missing = [];
+  if (![ROLES.HR, ROLES.INTERVIEWER].includes(user.role)) {
+    return missing;
+  }
+  if (user.mustChangePassword) {
+    missing.push('change temporary password');
+  }
+  if (user.role === ROLES.INTERVIEWER) {
+    const iv =
+      interviewerProfile ||
+      (await InterviewerProfile.findOne({ userId: user._id })
+        .select('floor cabin eligibleRounds unavailableForDay')
+        .lean());
+
+    if (!iv || iv.floor === null || iv.floor === undefined || !String(iv.cabin || '').trim()) {
+      missing.push('set floor & cabin');
+    }
+    if (!iv || !Array.isArray(iv.eligibleRounds) || iv.eligibleRounds.length === 0) {
+      missing.push('select eligible round(s)');
+    }
+
+    let unlockedCount = availableSlotCount;
+    if (unlockedCount === null) {
+      unlockedCount = iv
+        ? await AvailabilitySlot.countDocuments({
+            interviewerId: iv._id,
+            status: SLOT_STATUS.UNLOCKED,
+          })
+        : 0;
+    }
+    if (unlockedCount === 0 && !iv?.unavailableForDay) {
+      missing.push('mark availability for today');
+    }
+  }
+  return missing;
+}
+
 async function listUsers(excludeUserId = null) {
   const userQuery = excludeUserId ? { _id: { $ne: excludeUserId } } : {};
-  const [users, candidates, interviewers] = await Promise.all([
+  const [users, candidates, interviewers, unlockedSlots] = await Promise.all([
     User.find(userQuery).sort({ role: 1, createdAt: -1 }).lean(),
     CandidateProfile.find()
       .select('userId isDuplicateFlag duplicateReasons currentRound status')
       .lean(),
     InterviewerProfile.find()
-      .select('userId floor cabin isCurrentlyFree emergencyMode')
+      .select('userId floor cabin eligibleRounds isCurrentlyFree emergencyMode unavailableForDay')
+      .lean(),
+    AvailabilitySlot.find({ status: SLOT_STATUS.UNLOCKED })
+      .select('interviewerId')
       .lean(),
   ]);
 
   const candidateByUserId = new Map(candidates.map((c) => [c.userId.toString(), c]));
   const interviewerByUserId = new Map(interviewers.map((i) => [i.userId.toString(), i]));
+  const unlockedCountByIvId = new Map();
+  for (const s of unlockedSlots) {
+    const key = s.interviewerId.toString();
+    unlockedCountByIvId.set(key, (unlockedCountByIvId.get(key) || 0) + 1);
+  }
 
-  return users.map((user) => {
-    const id = user._id.toString();
-    const candidate = candidateByUserId.get(id) || null;
-    const interviewer = interviewerByUserId.get(id) || null;
-    return {
-      ...sanitizeUser(user),
-      createdAt: user.createdAt,
-      isDuplicateFlag: Boolean(candidate?.isDuplicateFlag),
-      duplicateReasons: candidate?.duplicateReasons || [],
-      candidateSummary: candidate
-        ? { currentRound: candidate.currentRound, status: candidate.status }
-        : null,
-      interviewerSummary: interviewer
-        ? {
-            floor: interviewer.floor,
-            cabin: interviewer.cabin,
-            isCurrentlyFree: interviewer.isCurrentlyFree,
-            emergencyMode: interviewer.emergencyMode,
-          }
-        : null,
-    };
-  });
+  return Promise.all(
+    users.map(async (user) => {
+      const id = user._id.toString();
+      const candidate = candidateByUserId.get(id) || null;
+      const interviewer = interviewerByUserId.get(id) || null;
+      const unlockedCount = interviewer
+        ? unlockedCountByIvId.get(interviewer._id.toString()) || 0
+        : 0;
+      const missingProfileSteps = await getMissingProfileSteps(user, interviewer, unlockedCount);
+      return {
+        ...sanitizeUser(user),
+        createdAt: user.createdAt,
+        profileComplete: missingProfileSteps.length === 0,
+        missingProfileSteps,
+        isDuplicateFlag: Boolean(candidate?.isDuplicateFlag),
+        duplicateReasons: candidate?.duplicateReasons || [],
+        candidateSummary: candidate
+          ? { currentRound: candidate.currentRound, status: candidate.status }
+          : null,
+        interviewerSummary: interviewer
+          ? {
+              floor: interviewer.floor,
+              cabin: interviewer.cabin,
+              isCurrentlyFree: interviewer.isCurrentlyFree,
+              emergencyMode: interviewer.emergencyMode,
+              unavailableForDay: Boolean(interviewer.unavailableForDay),
+            }
+          : null,
+      };
+    })
+  );
 }
 
 async function createUserByAdmin(payload, actor) {
@@ -78,6 +133,11 @@ async function createUserByAdmin(payload, actor) {
     throw new ConflictError('An account with this email already exists');
   }
 
+  const requiresOnboarding = [ROLES.HR, ROLES.INTERVIEWER].includes(payload.role);
+  const initialStatus = requiresOnboarding
+    ? USER_STATUS.DISABLED
+    : payload.status || USER_STATUS.ACTIVE;
+
   const passwordHash = await bcrypt.hash(payload.password, 10);
   const user = await User.create({
     name: payload.name,
@@ -85,9 +145,10 @@ async function createUserByAdmin(payload, actor) {
     passwordHash,
     role: payload.role,
     phone: payload.phone || '',
-    status: payload.status || USER_STATUS.ACTIVE,
+    status: initialStatus,
     mustChangePassword: true,
-    isActive: (payload.status || USER_STATUS.ACTIVE) === USER_STATUS.ACTIVE,
+    onboardingPending: requiresOnboarding,
+    isActive: initialStatus === USER_STATUS.ACTIVE,
   });
 
   if (payload.role === ROLES.CANDIDATE) {
@@ -109,11 +170,12 @@ async function createUserByAdmin(payload, actor) {
       userId: user._id,
       fullName: payload.name,
       email,
-      floor: payload.floor || 2,
-      cabin: payload.cabin || '201',
+      floor: payload.floor ?? null,
+      cabin: payload.cabin || '',
       preferredStacks: normalizeSkillList(payload.preferredStacks),
-      eligibleRounds: payload.eligibleRounds || [ROUNDS.TECH_1],
-      isCurrentlyFree: true,
+      eligibleRounds: Array.isArray(payload.eligibleRounds) ? payload.eligibleRounds : [],
+      isCurrentlyFree: false,
+      unavailableForDay: false,
       emergencyMode: false,
     });
   }
@@ -159,6 +221,17 @@ async function updateUserByAdmin(targetUserId, payload, actor) {
     }
   }
 
+  // Prevent admin from enabling HR/Interviewer before they finish onboarding.
+  if (nextStatus === USER_STATUS.ACTIVE && [ROLES.HR, ROLES.INTERVIEWER].includes(nextRole)) {
+    const missingSteps = await getMissingProfileSteps({ ...user.toObject(), role: nextRole });
+    if (missingSteps.length > 0) {
+      throw new ConflictError(
+        `Cannot enable ${user.email}: user has not completed their profile yet (pending: ${missingSteps.join(', ')}).`
+      );
+    }
+    user.onboardingPending = false;
+  }
+
   if (payload.name !== undefined) user.name = payload.name;
   if (payload.phone !== undefined) user.phone = payload.phone;
   user.role = nextRole;
@@ -188,11 +261,12 @@ async function updateUserByAdmin(targetUserId, payload, actor) {
         userId: user._id,
         fullName: user.name,
         email: user.email,
-        floor: 2,
-        cabin: '201',
-        preferredStacks: ['React', 'Node.js'],
-        eligibleRounds: [ROUNDS.TECH_1],
-        isCurrentlyFree: true,
+        floor: null,
+        cabin: '',
+        preferredStacks: [],
+        eligibleRounds: [],
+        isCurrentlyFree: false,
+        unavailableForDay: false,
       });
     }
   }

@@ -24,6 +24,7 @@ function sanitizeUser(user) {
     phone: user.phone || '',
     status: user.status || (user.isActive === false ? USER_STATUS.DISABLED : USER_STATUS.ACTIVE),
     mustChangePassword: Boolean(user.mustChangePassword),
+    onboardingPending: Boolean(user.onboardingPending),
   };
 }
 
@@ -91,7 +92,7 @@ async function loginUser({ email, password }) {
   }
 
   const isDisabled = user.status === USER_STATUS.DISABLED || user.isActive === false;
-  if (isDisabled) {
+  if (isDisabled && !user.onboardingPending) {
     throw new AuthError('This account has been disabled. Contact an administrator.');
   }
 
@@ -120,23 +121,55 @@ async function getCurrentSession(userId) {
   };
 }
 
-async function changePassword(userId, { currentPassword, newPassword }) {
+async function changePassword(userId, { newPassword }) {
   const user = await User.findById(userId).select('+passwordHash');
   if (!user) {
     throw new NotFoundError('User account not found');
   }
 
-  const matchesCurrent = await bcrypt.compare(currentPassword, user.passwordHash);
-  if (!matchesCurrent) {
-    throw new AuthError('Current temporary password is incorrect.');
-  }
-
-  if (currentPassword === newPassword) {
-    throw new ConflictError('New password must be different from your current password.');
+  const sameAsCurrent = await bcrypt.compare(newPassword, user.passwordHash);
+  if (sameAsCurrent) {
+    throw new ConflictError('New password must be different from your temporary password.');
   }
 
   user.passwordHash = await bcrypt.hash(newPassword, 10);
   user.mustChangePassword = false;
+
+  // Auto-activate onboarded HR immediately, or Interviewer if they already marked availability.
+  if (user.onboardingPending) {
+    if (user.role === ROLES.HR) {
+      user.onboardingPending = false;
+      user.status = USER_STATUS.ACTIVE;
+      user.isActive = true;
+    } else if (user.role === ROLES.INTERVIEWER) {
+      const ivProfile = await InterviewerProfile.findOne({ userId: user._id })
+        .select('_id floor cabin eligibleRounds unavailableForDay activeInterviewId')
+        .lean();
+      if (ivProfile) {
+        const hasLocation =
+          ivProfile.floor !== null &&
+          ivProfile.floor !== undefined &&
+          String(ivProfile.cabin || '').trim().length > 0;
+        const hasRounds =
+          Array.isArray(ivProfile.eligibleRounds) && ivProfile.eligibleRounds.length > 0;
+        const AvailabilitySlot = require('../models/AvailabilitySlot');
+        const hasUnlocked = await AvailabilitySlot.exists({
+          interviewerId: ivProfile._id,
+          status: 'UNLOCKED',
+        });
+        if (hasLocation && hasRounds && (hasUnlocked || ivProfile.unavailableForDay)) {
+          user.onboardingPending = false;
+          user.status = USER_STATUS.ACTIVE;
+          user.isActive = true;
+          if (!ivProfile.unavailableForDay && !ivProfile.activeInterviewId) {
+            await InterviewerProfile.findByIdAndUpdate(ivProfile._id, {
+              $set: { isCurrentlyFree: true },
+            });
+          }
+        }
+      }
+    }
+  }
   await user.save();
 
   const profile = await getProfileForUser(user);

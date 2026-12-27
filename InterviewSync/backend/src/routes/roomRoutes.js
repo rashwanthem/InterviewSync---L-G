@@ -15,6 +15,10 @@ const {
   createRoom,
   createConferenceRoom,
   joinConferenceRoom,
+  leaveConferenceRoom,
+  acceptRoomInvite,
+  rejectRoomInvite,
+  removeRoomMember,
   inviteInterviewerToRoom,
   deleteRoom,
   updateRoomStatus,
@@ -42,7 +46,6 @@ router.post(
   })
 );
 
-// Collaborative Conference Rooms: interviewers, HR, and Admin can create
 router.post(
   '/conference',
   requireAuth,
@@ -54,7 +57,6 @@ router.post(
   })
 );
 
-// Any interviewer can join a conference room
 router.post(
   '/:roomId/join',
   requireAuth,
@@ -66,7 +68,39 @@ router.post(
   })
 );
 
-// Invite/add another interviewer to a conference room
+router.post(
+  '/:roomId/leave',
+  requireAuth,
+  authorizeRoles(ROLES.INTERVIEWER),
+  validateObjectId('roomId'),
+  asyncHandler(async (req, res) => {
+    const data = await leaveConferenceRoom(req.params.roomId, req.user);
+    res.json({ success: true, data });
+  })
+);
+
+router.post(
+  '/:roomId/accept',
+  requireAuth,
+  authorizeRoles(ROLES.INTERVIEWER),
+  validateObjectId('roomId'),
+  asyncHandler(async (req, res) => {
+    const data = await acceptRoomInvite(req.params.roomId, req.user);
+    res.json({ success: true, data });
+  })
+);
+
+router.post(
+  '/:roomId/reject',
+  requireAuth,
+  authorizeRoles(ROLES.INTERVIEWER),
+  validateObjectId('roomId'),
+  asyncHandler(async (req, res) => {
+    const data = await rejectRoomInvite(req.params.roomId, req.user);
+    res.json({ success: true, data });
+  })
+);
+
 router.post(
   '/:roomId/members',
   requireAuth,
@@ -74,12 +108,22 @@ router.post(
   validateObjectId('roomId'),
   validate(addPanelMemberSchema),
   asyncHandler(async (req, res) => {
-    const data = await inviteInterviewerToRoom(req.params.roomId, req.body.interviewerId);
+    const data = await inviteInterviewerToRoom(req.params.roomId, req.body.interviewerId, req.user);
     res.json({ success: true, data });
   })
 );
 
-// Any member interviewer (or HR/Admin) can delete a conference room they are part of
+router.delete(
+  '/:roomId/members/:interviewerId',
+  requireAuth,
+  authorizeRoles(ROLES.INTERVIEWER, ROLES.HR, ROLES.ADMIN),
+  validateObjectId('roomId', 'interviewerId'),
+  asyncHandler(async (req, res) => {
+    const data = await removeRoomMember(req.params.roomId, req.params.interviewerId, req.user);
+    res.json({ success: true, data });
+  })
+);
+
 router.delete(
   '/:roomId',
   requireAuth,

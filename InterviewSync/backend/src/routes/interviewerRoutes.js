@@ -18,6 +18,7 @@ const {
   updateInterviewerProfile,
   createSlot,
   toggleSlotLock,
+  setUnavailableForDay,
   triggerEmergencyCancel,
   resolveEmergency,
 } = require('../services/interviewerService');
@@ -72,6 +73,18 @@ router.patch(
   validate(toggleSlotSchema),
   asyncHandler(async (req, res) => {
     const data = await toggleSlotLock(req.user._id, req.params.slotId, req.body.lock);
+    res.json({ success: true, data });
+  })
+);
+
+router.post(
+  '/me/unavailable-day',
+  requireAuth,
+  requireRole(ROLES.INTERVIEWER),
+  asyncHandler(async (req, res) => {
+    const unavailable = Boolean(req.body?.unavailable);
+    const reason = String(req.body?.reason || '').trim();
+    const data = await setUnavailableForDay(req.user._id, unavailable, reason);
     res.json({ success: true, data });
   })
 );

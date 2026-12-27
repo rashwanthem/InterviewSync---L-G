@@ -26,6 +26,7 @@ const userSchema = new mongoose.Schema(
       index: true,
     },
     mustChangePassword: { type: Boolean, default: false },
+    onboardingPending: { type: Boolean, default: false },
     isActive: { type: Boolean, default: true },
   },
   { timestamps: true }

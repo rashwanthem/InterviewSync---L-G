@@ -12,6 +12,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import PasswordInput from '../components/PasswordInput';
 import { getHomePathForRole } from '../components/ProtectedRoute';
 
 const DEMO_ACCOUNTS = [
@@ -291,9 +292,7 @@ export default function LoginPage() {
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">Password</label>
-                <input
-                  type="password"
-                  className="input-field"
+                <PasswordInput
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"

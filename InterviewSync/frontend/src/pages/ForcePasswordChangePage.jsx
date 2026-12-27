@@ -3,12 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import { Lock, CheckCircle2, LogOut } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getHomePathForRole } from '../components/ProtectedRoute';
+import PasswordInput from '../components/PasswordInput';
 
 export default function ForcePasswordChangePage() {
   const { user, changePassword, logout } = useAuth();
   const navigate = useNavigate();
 
-  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
@@ -26,14 +26,10 @@ export default function ForcePasswordChangePage() {
       setError('New password and confirmation do not match.');
       return;
     }
-    if (newPassword === currentPassword) {
-      setError('New password must be different from your temporary password.');
-      return;
-    }
 
     setSubmitting(true);
     try {
-      const updatedUser = await changePassword(currentPassword, newPassword);
+      const updatedUser = await changePassword(newPassword);
       navigate(getHomePathForRole(updatedUser.role), { replace: true });
     } catch (err) {
       setError(err.message);
@@ -72,20 +68,6 @@ export default function ForcePasswordChangePage() {
 
           <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-4">
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Current Temporary Password
-              </label>
-              <input
-                type="password"
-                className="input-field"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Enter temporary password"
-                required
-              />
-            </div>
-
-            <div>
               <div className="mb-1 flex items-center justify-between">
                 <label className="block text-xs font-semibold text-slate-700">New Password</label>
                 <span
@@ -96,9 +78,7 @@ export default function ForcePasswordChangePage() {
                   {newPassword.length} / 8 min chars
                 </span>
               </div>
-              <input
-                type="password"
-                className="input-field"
+              <PasswordInput
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="At least 8 characters"
@@ -110,9 +90,7 @@ export default function ForcePasswordChangePage() {
               <label className="mb-1 block text-xs font-semibold text-slate-700">
                 Confirm New Password
               </label>
-              <input
-                type="password"
-                className="input-field"
+              <PasswordInput
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Re-enter new password"

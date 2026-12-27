@@ -74,6 +74,16 @@ function getInterviewerVisualState(interviewer, activeInterview) {
       badgeClass: 'bg-rose-100 text-[#DC2626] ring-rose-200',
     };
   }
+  if (interviewer.unavailableForDay) {
+    return {
+      key: 'UNAVAILABLE',
+      label: 'Unavailable Today',
+      borderClass: 'border-rose-300 bg-rose-50/40',
+      headerBarClass: 'bg-[#DC2626]',
+      dotClass: 'bg-[#DC2626]',
+      badgeClass: 'bg-rose-100 text-[#DC2626] ring-rose-200',
+    };
+  }
   if (activeInterview || !interviewer.isCurrentlyFree) {
     return {
       key: 'ONGOING',
@@ -84,11 +94,11 @@ function getInterviewerVisualState(interviewer, activeInterview) {
       badgeClass: 'bg-indigo-100 text-[#4F46E5] ring-indigo-200',
     };
   }
-  const openSlots = (interviewer.slots || []).filter((s) => s.status === 'LOCKED_AVAILABLE');
+  const openSlots = (interviewer.slots || []).filter((s) => s.status === 'UNLOCKED');
   if (openSlots.length === 0) {
     return {
       key: 'UNAVAILABLE',
-      label: 'No Locked Slot',
+      label: 'No Available Slot',
       borderClass: 'border-rose-200 bg-rose-50/30',
       headerBarClass: 'bg-[#DC2626]',
       dotClass: 'bg-[#DC2626]',
@@ -199,6 +209,20 @@ export default function HrDashboard() {
     return map;
   }, [activeInterviews]);
 
+  const coPanelByInterviewerId = useMemo(() => {
+    const map = new Map();
+    for (const interview of activeInterviews) {
+      const primaryId = String(interview.interviewerId?._id || interview.interviewerId || '');
+      for (const pm of interview.panelMembers || []) {
+        const pmId = String(pm.interviewerId?._id || pm.interviewerId || '');
+        if (pmId && pmId !== primaryId && !map.has(pmId)) {
+          map.set(pmId, { interview, panelMember: pm });
+        }
+      }
+    }
+    return map;
+  }, [activeInterviews]);
+
   const queuedByInterviewerId = useMemo(() => {
     const map = new Map();
     for (const interview of overview.interviews) {
@@ -215,6 +239,18 @@ export default function HrDashboard() {
     }
     return map;
   }, [overview.interviews]);
+
+  const conferenceRoomByInterviewerId = useMemo(() => {
+    const map = new Map();
+    for (const room of overview.rooms || []) {
+      if (room.roomType !== 'CONFERENCE_ROOM') continue;
+      for (const pm of room.panelMembers || []) {
+        const pmId = String(pm._id || pm);
+        if (pmId) map.set(pmId, room);
+      }
+    }
+    return map;
+  }, [overview.rooms]);
 
   const queuedCandidateIds = useMemo(() => {
     const set = new Set();
@@ -756,9 +792,12 @@ export default function HrDashboard() {
           <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
           {overview.interviewers.map((interviewer, idx) => {
             const activeInterview = activeByInterviewerId.get(String(interviewer._id)) || null;
-            const visual = getInterviewerVisualState(interviewer, activeInterview);
+            const coPanelInfo = !activeInterview
+              ? coPanelByInterviewerId.get(String(interviewer._id)) || null
+              : null;
+            const visual = getInterviewerVisualState(interviewer, activeInterview || coPanelInfo?.interview || null);
             const openSlots = (interviewer.slots || []).filter(
-              (s) => s.status === 'LOCKED_AVAILABLE'
+              (s) => s.status === 'UNLOCKED'
             );
             const assignedRoom = pickRoomForInterviewer(interviewer);
             const isTypeMatch =
@@ -974,18 +1013,43 @@ export default function HrDashboard() {
                         </div>
                       )}
                       {(() => {
+                        const primaryConfRoom = conferenceRoomByInterviewerId.get(
+                          String(interviewer._id)
+                        );
+                        const primaryOwnerId = String(
+                          primaryConfRoom?.createdByInterviewerId?._id ||
+                            primaryConfRoom?.createdByInterviewerId ||
+                            ''
+                        );
+                        const canAddCoInterviewer =
+                          !primaryConfRoom ||
+                          !primaryOwnerId ||
+                          primaryOwnerId === String(interviewer._id);
+
+                        if (!canAddCoInterviewer) return null;
+
                         const existingMemberIds = new Set(
                           (activeInterview.panelMembers || []).map((m) =>
                             String(m.interviewerId?._id || m.interviewerId)
                           )
                         );
-                        const availableCoInterviewers = overview.interviewers.filter(
-                          (iv) =>
+                        const availableCoInterviewers = overview.interviewers.filter((iv) => {
+                          const hasLockedSlot = (iv.slots || []).some(
+                            (s) => s.status === 'LOCKED_AVAILABLE'
+                          );
+                          const inAnotherConfRoom = conferenceRoomByInterviewerId.has(
+                            String(iv._id)
+                          );
+                          return (
                             String(iv._id) !== String(interviewer._id) &&
                             !existingMemberIds.has(String(iv._id)) &&
                             iv.isCurrentlyFree &&
-                            !iv.emergencyMode
-                        );
+                            !iv.emergencyMode &&
+                            !iv.unavailableForDay &&
+                            !hasLockedSlot &&
+                            !inAnotherConfRoom
+                          );
+                        });
 
                         return (
                           <CoInterviewerPicker
@@ -1002,17 +1066,61 @@ export default function HrDashboard() {
                         );
                       })()}
                     </div>
+                  ) : visual.key === 'ONGOING' && coPanelInfo ? (
+                    <div className="mt-4 rounded-xl border border-violet-200 bg-white p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-bold uppercase tracking-wider text-violet-700">
+                          Co-Interviewer on Panel
+                        </p>
+                        <StatusBadge
+                          value={
+                            coPanelInfo.panelMember?.status === 'ACCEPTED'
+                              ? 'ACCEPTED'
+                              : 'PENDING_INTERVIEWER_ACCEPTANCE'
+                          }
+                        />
+                      </div>
+                      <p className="mt-1 text-sm font-bold text-slate-900">
+                        {coPanelInfo.interview.candidateId?.fullName || 'Candidate'}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {coPanelInfo.interview.round} • Floor {coPanelInfo.interview.floor}, Cabin{' '}
+                        {coPanelInfo.interview.cabin} • Lead:{' '}
+                        {coPanelInfo.interview.interviewerId?.fullName || 'Interviewer'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRemovePanelMember(
+                            coPanelInfo.interview._id,
+                            interviewer._id,
+                            interviewer.fullName
+                          )
+                        }
+                        className="mt-3 w-full rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-[#DC2626] transition hover:bg-rose-100"
+                      >
+                        Remove from Panel &amp; Free Up
+                      </button>
+                    </div>
+                  ) : visual.key === 'ONGOING' ? (
+                    <div className="mt-4 rounded-xl border border-indigo-200 bg-white p-3.5 text-xs text-indigo-700">
+                      Currently occupied / unavailable.
+                    </div>
                   ) : visual.key === 'UNAVAILABLE' ? (
                     <div className="mt-4 rounded-xl border border-rose-200 bg-white p-3.5 text-xs text-[#DC2626]">
                       {interviewer.emergencyMode
                         ? `Emergency active: ${interviewer.emergencyReason || 'Unavailable'}`
-                        : 'Waiting for this interviewer to lock an availability slot.'}
+                        : interviewer.unavailableForDay
+                        ? interviewer.unavailableForDayReason || 'Not available for the whole day.'
+                        : 'Waiting for this interviewer to mark an available slot.'}
                     </div>
                   ) : (
                     <div className="mt-4 space-y-2.5">
                       <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
                         <span>
-                          Open Slot: {openSlots[0].startTime}–{openSlots[0].endTime}
+                          {openSlots[0]
+                            ? `Open Slot: ${openSlots[0].startTime}–${openSlots[0].endTime}`
+                            : 'No open slot'}
                         </span>
                         <span>
                           {assignedRoom
@@ -1371,7 +1479,7 @@ export default function HrDashboard() {
                     const active = activeByInterviewerId.get(String(iv._id));
                     const visual = getInterviewerVisualState(iv, active);
                     const openSlots = (iv.slots || []).filter(
-                      (s) => s.status === 'LOCKED_AVAILABLE'
+                      (s) => s.status === 'UNLOCKED'
                     );
                     const room = pickRoomForInterviewer(iv);
                     const match = computeCandidateMatch(holdCandidate, iv);
@@ -1481,7 +1589,7 @@ export default function HrDashboard() {
             const active = activeByInterviewerId.get(String(holdInterviewer._id));
             const visual = getInterviewerVisualState(holdInterviewer, active);
             const openSlots = (holdInterviewer.slots || []).filter(
-              (s) => s.status === 'LOCKED_AVAILABLE'
+              (s) => s.status === 'UNLOCKED'
             );
             const room = pickRoomForInterviewer(holdInterviewer);
 

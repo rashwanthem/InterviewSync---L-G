@@ -4,11 +4,13 @@ const Interview = require('../models/Interview');
 const CandidateProfile = require('../models/CandidateProfile');
 const Room = require('../models/Room');
 const RoundLog = require('../models/RoundLog');
+const User = require('../models/User');
 const {
   SLOT_STATUS,
   INTERVIEW_STATUS,
   CANDIDATE_STATUS,
   ROOM_STATUS,
+  USER_STATUS,
 } = require('../constants/domain');
 const { ConflictError, NotFoundError } = require('../utils/errors');
 const { normalizeSkillList } = require('../utils/skills');
@@ -114,6 +116,89 @@ async function updateInterviewerProfile(userId, payload) {
   }
 
   await profile.save();
+  await tryActivateOnboardedInterviewer(userId);
+  return profile.toObject();
+}
+
+async function tryActivateOnboardedInterviewer(userId) {
+  const user = await User.findById(userId);
+  if (!user || !user.onboardingPending || user.mustChangePassword) {
+    return;
+  }
+  const profile = await InterviewerProfile.findOne({ userId })
+    .select('floor cabin eligibleRounds unavailableForDay activeInterviewId')
+    .lean();
+  if (!profile) return;
+
+  const hasLocation =
+    profile.floor !== null &&
+    profile.floor !== undefined &&
+    String(profile.cabin || '').trim().length > 0;
+  const hasRounds = Array.isArray(profile.eligibleRounds) && profile.eligibleRounds.length > 0;
+  const hasUnlocked = await AvailabilitySlot.exists({
+    interviewerId: profile._id,
+    status: SLOT_STATUS.UNLOCKED,
+  });
+
+  if (hasLocation && hasRounds && (hasUnlocked || profile.unavailableForDay)) {
+    user.onboardingPending = false;
+    user.status = USER_STATUS.ACTIVE;
+    user.isActive = true;
+    await user.save();
+
+    if (!profile.unavailableForDay && !profile.activeInterviewId) {
+      await InterviewerProfile.findByIdAndUpdate(profile._id, {
+        $set: { isCurrentlyFree: true },
+      });
+    }
+  }
+}
+
+async function setUnavailableForDay(userId, unavailable, reason = '') {
+  const profile = await InterviewerProfile.findOne({ userId });
+  if (!profile) {
+    throw new NotFoundError('Interviewer profile not found');
+  }
+
+  profile.unavailableForDay = Boolean(unavailable);
+  profile.unavailableForDayReason = unavailable
+    ? reason || 'Not available for the whole day'
+    : '';
+
+  if (unavailable) {
+    profile.isCurrentlyFree = false;
+    const unlockedSlots = await AvailabilitySlot.find({
+      interviewerId: profile._id,
+      status: SLOT_STATUS.UNLOCKED,
+    })
+      .select('_id')
+      .lean();
+    const idsToSave = unlockedSlots.map((s) => s._id);
+    if (idsToSave.length > 0) {
+      profile.savedAvailableSlotIds = idsToSave;
+      await AvailabilitySlot.updateMany(
+        { _id: { $in: idsToSave } },
+        { $set: { status: SLOT_STATUS.LOCKED_AVAILABLE, lockedAt: new Date() } }
+      );
+    }
+  } else {
+    profile.isCurrentlyFree = !profile.activeInterviewId && !profile.emergencyMode;
+    const savedIds = profile.savedAvailableSlotIds || [];
+    if (savedIds.length > 0) {
+      await AvailabilitySlot.updateMany(
+        {
+          _id: { $in: savedIds },
+          interviewerId: profile._id,
+          status: SLOT_STATUS.LOCKED_AVAILABLE,
+        },
+        { $set: { status: SLOT_STATUS.UNLOCKED } }
+      );
+      profile.savedAvailableSlotIds = [];
+    }
+  }
+
+  await profile.save();
+  await tryActivateOnboardedInterviewer(userId);
   return profile.toObject();
 }
 
@@ -128,10 +213,10 @@ async function createSlot(userId, payload) {
     label: payload.label,
     startTime: payload.startTime,
     endTime: payload.endTime,
-    status: SLOT_STATUS.LOCKED_AVAILABLE,
-    lockedAt: new Date(),
+    status: SLOT_STATUS.UNLOCKED,
   });
 
+  await tryActivateOnboardedInterviewer(userId);
   return slot.toObject();
 }
 
@@ -155,6 +240,10 @@ async function toggleSlotLock(userId, slotId, lock) {
     slot.lockedAt = new Date();
   }
   await slot.save();
+
+  if (!lock) {
+    await tryActivateOnboardedInterviewer(userId);
+  }
 
   return slot.toObject();
 }
@@ -265,6 +354,7 @@ module.exports = {
   updateInterviewerProfile,
   createSlot,
   toggleSlotLock,
+  setUnavailableForDay,
   triggerEmergencyCancel,
   resolveEmergency,
 };

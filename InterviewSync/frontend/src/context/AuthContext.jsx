@@ -130,10 +130,10 @@ export function AuthProvider({ children }) {
     return data.user;
   };
 
-  const changePassword = async (currentPassword, newPassword) => {
+  const changePassword = async (newPassword) => {
     const data = await apiRequest('/auth/change-password', {
       method: 'POST',
-      body: { currentPassword, newPassword },
+      body: { newPassword },
     });
     recordActivity();
     setUser(data.user);

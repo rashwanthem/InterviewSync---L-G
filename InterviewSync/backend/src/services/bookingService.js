@@ -147,7 +147,7 @@ async function approveMatch({ candidateId, interviewerId, slotId, roomId, approv
         {
           _id: slotId,
           interviewerId: interviewer._id,
-          status: SLOT_STATUS.LOCKED_AVAILABLE,
+          status: SLOT_STATUS.UNLOCKED,
         },
         { $set: { status: SLOT_STATUS.BOOKED } },
         sessionOpts(session)
@@ -280,7 +280,7 @@ async function approveMatch({ candidateId, interviewerId, slotId, roomId, approv
         }
         if (acquired.slot) {
           await AvailabilitySlot.findByIdAndUpdate(slotId, {
-            $set: { status: SLOT_STATUS.LOCKED_AVAILABLE, assignedInterviewId: null },
+            $set: { status: SLOT_STATUS.UNLOCKED, assignedInterviewId: null },
           });
         }
         if (acquired.interviewer) {
@@ -954,11 +954,32 @@ async function addPanelMember(interviewId, interviewerId, actorUser) {
     throw new ConflictError('Can only add panel members to an active or scheduled interview.');
   }
 
+  const coInterviewerLocked = await AvailabilitySlot.exists({
+    interviewerId,
+    status: SLOT_STATUS.LOCKED_AVAILABLE,
+  });
+  if (coInterviewerLocked) {
+    throw new ConflictError('Selected interviewer has a locked/unavailable slot and cannot be added as co-interviewer.');
+  }
+
+  const existingConfRoom = await Room.findOne({
+    roomType: 'CONFERENCE_ROOM',
+    panelMembers: interviewerId,
+  })
+    .select('name')
+    .lean();
+  if (existingConfRoom) {
+    throw new ConflictError(
+      `Selected interviewer is already part of conference room "${existingConfRoom.name}".`
+    );
+  }
+
   const coInterviewer = await InterviewerProfile.findOneAndUpdate(
     {
       _id: interviewerId,
       isCurrentlyFree: true,
       emergencyMode: false,
+      unavailableForDay: { $ne: true },
     },
     {
       $set: {

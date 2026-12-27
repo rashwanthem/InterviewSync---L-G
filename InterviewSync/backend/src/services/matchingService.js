@@ -117,7 +117,7 @@ async function getSmartRecommendations(candidateId) {
       emergencyMode: false,
       eligibleRounds: candidate.currentRound,
     }).lean(),
-    AvailabilitySlot.find({ status: SLOT_STATUS.LOCKED_AVAILABLE })
+    AvailabilitySlot.find({ status: SLOT_STATUS.UNLOCKED })
       .sort({ startTime: 1 })
       .lean(),
     Room.find({ status: ROOM_STATUS.AVAILABLE }).sort({ floor: 1, cabin: 1 }).lean(),

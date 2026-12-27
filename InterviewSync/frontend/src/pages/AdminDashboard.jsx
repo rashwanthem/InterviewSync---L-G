@@ -112,7 +112,7 @@ export default function AdminDashboard() {
     password: '',
     phone: '',
     role: 'HR',
-    status: 'ACTIVE',
+    status: 'DISABLED',
   });
 
   // Delete confirmation modal
@@ -151,8 +151,13 @@ export default function AdminDashboard() {
     try {
       await apiRequest('/admin/users', { method: 'POST', body: newUser });
       setCreateOpen(false);
-      setNewUser({ name: '', email: '', password: '', phone: '', role: 'HR', status: 'ACTIVE' });
-      notify('User created successfully.');
+      const isStaffOnboarding = ['HR', 'INTERVIEWER'].includes(newUser.role);
+      setNewUser({ name: '', email: '', password: '', phone: '', role: 'HR', status: 'DISABLED' });
+      notify(
+        isStaffOnboarding
+          ? 'User created as DISABLED until they change their temporary password and complete their profile.'
+          : 'User created successfully.'
+      );
       loadData();
     } catch (err) {
       setError(err.message);
@@ -175,8 +180,23 @@ export default function AdminDashboard() {
 
   const handleToggleStatus = async (user) => {
     setError('');
-    setBusyId(user.id);
     const nextStatus = user.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE';
+
+    if (
+      nextStatus === 'ACTIVE' &&
+      user.profileComplete === false &&
+      Array.isArray(user.missingProfileSteps) &&
+      user.missingProfileSteps.length > 0
+    ) {
+      const msg = `${user.name} has not completed their profile yet (pending: ${user.missingProfileSteps.join(
+        ', '
+      )}). They will activate automatically once completed.`;
+      setError(msg);
+      notify(msg);
+      return;
+    }
+
+    setBusyId(user.id);
     try {
       await apiRequest(`/admin/users/${user.id}`, {
         method: 'PATCH',
@@ -186,6 +206,7 @@ export default function AdminDashboard() {
       loadData();
     } catch (err) {
       setError(err.message);
+      notify(err.message);
     } finally {
       setBusyId('');
     }
@@ -577,6 +598,10 @@ export default function AdminDashboard() {
                                 className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ring-inset ${
                                   user.interviewerSummary.emergencyMode
                                     ? 'bg-rose-50 text-[#DC2626] ring-rose-200'
+                                    : user.interviewerSummary.unavailableForDay
+                                    ? 'bg-rose-50 text-[#DC2626] ring-rose-200'
+                                    : user.profileComplete === false
+                                    ? 'bg-amber-50 text-[#D97706] ring-amber-200'
                                     : user.interviewerSummary.isCurrentlyFree
                                     ? 'bg-emerald-50 text-[#059669] ring-emerald-200'
                                     : 'bg-indigo-50 text-[#4F46E5] ring-indigo-200'
@@ -584,6 +609,10 @@ export default function AdminDashboard() {
                               >
                                 {user.interviewerSummary.emergencyMode
                                   ? 'EMERGENCY'
+                                  : user.interviewerSummary.unavailableForDay
+                                  ? 'UNAVAILABLE TODAY'
+                                  : user.profileComplete === false
+                                  ? 'PROFILE INCOMPLETE'
                                   : user.interviewerSummary.isCurrentlyFree
                                   ? 'FREE'
                                   : 'IN ROUND'}
@@ -634,28 +663,44 @@ export default function AdminDashboard() {
                             <FileText className="h-3.5 w-3.5" />
                             History
                           </button>
-                          <button
-                            type="button"
-                            disabled={isSelf || isBusy}
-                            onClick={() => handleToggleStatus(user)}
-                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
-                              user.status === 'ACTIVE'
-                                ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100'
-                                : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                            }`}
-                          >
-                            {user.status === 'ACTIVE' ? (
-                              <>
-                                <Ban className="h-3.5 w-3.5" />
-                                Disable
-                              </>
-                            ) : (
-                              <>
-                                <Check className="h-3.5 w-3.5" />
-                                Enable
-                              </>
-                            )}
-                          </button>
+                          {(() => {
+                            const isIncomplete =
+                              user.status !== 'ACTIVE' && user.profileComplete === false;
+                            const missingText = Array.isArray(user.missingProfileSteps)
+                              ? user.missingProfileSteps.join(', ')
+                              : '';
+                            return (
+                              <button
+                                type="button"
+                                disabled={isSelf || isBusy || isIncomplete}
+                                title={
+                                  isIncomplete
+                                    ? `Profile incomplete (pending: ${missingText})`
+                                    : undefined
+                                }
+                                onClick={() => handleToggleStatus(user)}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-all duration-150 active:scale-95 disabled:cursor-not-allowed ${
+                                  isIncomplete
+                                    ? 'border-slate-200 bg-slate-100 text-slate-400'
+                                    : user.status === 'ACTIVE'
+                                    ? 'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 disabled:opacity-40'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40'
+                                }`}
+                              >
+                                {user.status === 'ACTIVE' ? (
+                                  <>
+                                    <Ban className="h-3.5 w-3.5" />
+                                    Disable
+                                  </>
+                                ) : (
+                                  <>
+                                    <Check className="h-3.5 w-3.5" />
+                                    Enable
+                                  </>
+                                )}
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             disabled={isSelf || isBusy}
@@ -896,7 +941,14 @@ export default function AdminDashboard() {
               <select
                 className="input-field"
                 value={newUser.role}
-                onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}
+                onChange={(e) => {
+                  const nextRole = e.target.value;
+                  setNewUser({
+                    ...newUser,
+                    role: nextRole,
+                    status: ['HR', 'INTERVIEWER'].includes(nextRole) ? 'DISABLED' : 'ACTIVE',
+                  });
+                }}
               >
                 {ROLE_OPTIONS.map((role) => (
                   <option key={role} value={role}>
@@ -910,11 +962,18 @@ export default function AdminDashboard() {
               <select
                 className="input-field"
                 value={newUser.status}
+                disabled={['HR', 'INTERVIEWER'].includes(newUser.role)}
                 onChange={(e) => setNewUser({ ...newUser, status: e.target.value })}
               >
                 <option value="ACTIVE">ACTIVE</option>
                 <option value="DISABLED">DISABLED</option>
               </select>
+              {['HR', 'INTERVIEWER'].includes(newUser.role) && (
+                <p className="mt-1 text-[11px] font-medium text-amber-700">
+                  Defaults to DISABLED until they change password
+                  {newUser.role === 'INTERVIEWER' ? ' and mark availability for today.' : '.'}
+                </p>
+              )}
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
@@ -1010,27 +1069,46 @@ export default function AdminDashboard() {
         ) : detailData?.user?.role === 'INTERVIEWER' ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E5E7EB] bg-slate-50 p-3 text-xs">
-              <span
-                className={`rounded-full px-2.5 py-0.5 font-bold ${
-                  detailData.profile?.emergencyMode
-                    ? 'bg-rose-100 text-[#DC2626]'
-                    : detailData.profile?.isCurrentlyFree
-                    ? 'bg-emerald-100 text-[#059669]'
-                    : 'bg-indigo-100 text-[#4F46E5]'
-                }`}
-              >
-                {detailData.profile?.emergencyMode
-                  ? 'EMERGENCY'
-                  : detailData.profile?.isCurrentlyFree
-                  ? 'AVAILABLE NOW'
-                  : 'BUSY / IN ROUND'}
-              </span>
-              <span className="font-medium text-slate-700">
-                Floor {detailData.profile?.floor}, Cabin {detailData.profile?.cabin}
-              </span>
-              {(detailData.profile?.eligibleRounds || []).map((r) => (
-                <StatusBadge key={r} value={r} />
-              ))}
+              {(() => {
+                const p = detailData.profile;
+                const hasLocation = p?.floor !== null && p?.floor !== undefined && Boolean(String(p?.cabin || '').trim());
+                const rounds = p?.eligibleRounds || [];
+                const profileIncomplete =
+                  detailData.user?.mustChangePassword || !hasLocation || rounds.length === 0;
+                return (
+                  <>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 font-bold ${
+                        p?.emergencyMode || p?.unavailableForDay
+                          ? 'bg-rose-100 text-[#DC2626]'
+                          : profileIncomplete
+                          ? 'bg-amber-100 text-[#D97706]'
+                          : p?.isCurrentlyFree
+                          ? 'bg-emerald-100 text-[#059669]'
+                          : 'bg-indigo-100 text-[#4F46E5]'
+                      }`}
+                    >
+                      {p?.emergencyMode
+                        ? 'EMERGENCY'
+                        : p?.unavailableForDay
+                        ? 'UNAVAILABLE TODAY'
+                        : profileIncomplete
+                        ? 'PROFILE INCOMPLETE'
+                        : p?.isCurrentlyFree
+                        ? 'AVAILABLE NOW'
+                        : 'BUSY / IN ROUND'}
+                    </span>
+                    <span className="font-medium text-slate-700">
+                      {hasLocation ? `Floor ${p.floor}, Cabin ${p.cabin}` : 'Location not set yet'}
+                    </span>
+                    {rounds.length > 0 ? (
+                      rounds.map((r) => <StatusBadge key={r} value={r} />)
+                    ) : (
+                      <span className="text-slate-400">No eligible rounds selected yet</span>
+                    )}
+                  </>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() => setShowTodayAvailability((prev) => !prev)}

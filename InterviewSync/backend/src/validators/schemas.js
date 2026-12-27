@@ -38,10 +38,10 @@ const adminCreateUserSchema = z.object({
   status: z.enum(Object.values(USER_STATUS)).optional().default(USER_STATUS.ACTIVE),
   primaryTechStack: z.array(z.string().trim().min(1)).optional().default([]),
   secondaryTechStack: z.array(z.string().trim().min(1)).optional().default([]),
-  floor: z.number().int().min(1, 'Floor must be at least 1.').max(50).optional().default(2),
-  cabin: z.string().trim().max(30).optional().default('201'),
+  floor: z.number().int().min(1, 'Floor must be at least 1.').max(50).nullable().optional(),
+  cabin: z.string().trim().max(30).optional().default(''),
   preferredStacks: z.array(z.string().trim().min(1)).optional().default([]),
-  eligibleRounds: z.array(z.enum(Object.values(ROUNDS))).optional().default([ROUNDS.TECH_1]),
+  eligibleRounds: z.array(z.enum(Object.values(ROUNDS))).optional().default([]),
 });
 
 const adminUpdateUserSchema = z.object({
@@ -57,7 +57,6 @@ const loginSchema = z.object({
 });
 
 const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1, 'Current password is required.'),
   newPassword: z
     .string()
     .min(8, 'New password must be at least 8 characters.')
