@@ -83,14 +83,12 @@ export default function AdminDashboard() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
-  // Long-press / History detail modal
   const holdTimerRef = useRef(null);
   const [holdingUserId, setHoldingUserId] = useState('');
   const [detailData, setDetailData] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [showTodayAvailability, setShowTodayAvailability] = useState(false);
 
-  // Create / edit structure modal
   const [structureOpen, setStructureOpen] = useState(false);
   const [editingStructureId, setEditingStructureId] = useState(null);
   const [dragRoundIdx, setDragRoundIdx] = useState(null);
@@ -104,7 +102,6 @@ export default function AdminDashboard() {
     ],
   });
 
-  // Create user modal
   const [createOpen, setCreateOpen] = useState(false);
   const [showTempPassword, setShowTempPassword] = useState(true);
   const [newUser, setNewUser] = useState({

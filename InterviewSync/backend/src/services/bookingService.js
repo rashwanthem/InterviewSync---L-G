@@ -376,7 +376,6 @@ async function promoteNextQueuedInterview(interviewerId, actor) {
     }),
   ]);
 
-  // Re-number remaining queued entries cleanly (1, 2, 3...)
   const remaining = await Interview.find({
     interviewerId,
     status: INTERVIEW_STATUS.QUEUED,
@@ -841,7 +840,6 @@ async function acceptAssignment(interviewId, actorUser) {
   }
 
   interview.assignmentStatus = ASSIGNMENT_STATUS.ACCEPTED;
-  // Auto-start the round immediately when the interviewer accepts.
   if (interview.status === INTERVIEW_STATUS.SCHEDULED) {
     interview.status = INTERVIEW_STATUS.IN_PROGRESS;
     interview.startedAt = interview.startedAt || new Date();
@@ -1179,7 +1177,6 @@ async function unqueueCandidateFromInterviewer(interviewId, actor) {
   const { candidateId, interviewerId, round } = queued;
   await Interview.deleteOne({ _id: queued._id });
 
-  // Re-number remaining queued entries for this interviewer cleanly (1, 2, 3...)
   const remaining = await Interview.find({
     interviewerId,
     status: INTERVIEW_STATUS.QUEUED,

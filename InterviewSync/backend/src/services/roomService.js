@@ -240,7 +240,6 @@ async function acceptRoomInvite(roomId, actorUser) {
   syncRoomType(room);
   await room.save();
 
-  // Temporarily shift interviewer's location to this conference room.
   await moveInterviewerToRoom(profile._id, room);
 
   return populateRoom(room._id);
@@ -378,7 +377,6 @@ async function deleteRoom(roomId, actorUser) {
     throw new ForbiddenError('You do not have permission to delete rooms.');
   }
 
-  // Restore home location for every member when the conference room is deleted.
   await Promise.all(room.panelMembers.map((id) => restoreInterviewerHomeLocation(id)));
   await Room.deleteOne({ _id: room._id });
   return { deletedRoomId: roomId, name: room.name, code: room.code };
