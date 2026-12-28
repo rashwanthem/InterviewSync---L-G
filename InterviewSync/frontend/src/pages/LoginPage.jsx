@@ -2,57 +2,13 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Layers,
-  Shield,
-  Briefcase,
-  UserCheck,
   Users,
-  Clock,
   ArrowRight,
   CheckCircle2,
-  Lock,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import PasswordInput from '../components/PasswordInput';
 import { getHomePathForRole } from '../components/ProtectedRoute';
-
-const DEMO_ACCOUNTS = [
-  {
-    label: 'Admin',
-    email: 'admin_1@yopmail.com',
-    password: 'Test@1234',
-    icon: Shield,
-    accent: 'from-slate-900 to-slate-700',
-    ring: 'hover:border-slate-400',
-    desc: 'User & role management, interview structures, audit logs',
-  },
-  {
-    label: 'HR Coordinator',
-    email: 'hr_1@yopmail.com',
-    password: 'Test@1234',
-    icon: Briefcase,
-    accent: 'from-[#4F46E5] to-indigo-700',
-    ring: 'hover:border-[#4F46E5]',
-    desc: 'Skill matching, drag-and-drop, rooms & result release',
-  },
-  {
-    label: 'Interviewer',
-    email: 'interviewer_1@yopmail.com',
-    password: 'Test@1234',
-    icon: UserCheck,
-    accent: 'from-sky-600 to-cyan-600',
-    ring: 'hover:border-sky-500',
-    desc: 'Slot lock manager, accept/reject & evaluations',
-  },
-  {
-    label: 'Candidate',
-    email: 'candidate_1@yopmail.com',
-    password: 'Test@1234',
-    icon: Users,
-    accent: 'from-[#059669] to-teal-600',
-    ring: 'hover:border-[#059669]',
-    desc: 'Portfolio links & gated live routing',
-  },
-];
 
 export default function LoginPage() {
   const { login, register, sessionMessage, clearSessionMessage } = useAuth();
@@ -105,14 +61,6 @@ export default function LoginPage() {
     }
   };
 
-  const applyDemoAccount = (demo) => {
-    setMode('login');
-    setEmail(demo.email);
-    setPassword(demo.password);
-    setError('');
-    clearSessionMessage();
-  };
-
   return (
     <div className="relative min-h-screen overflow-hidden bg-gradient-to-br from-slate-50 via-white to-indigo-50/60 text-slate-900">
       {/* Animated background dot-grid & floating ambient gradient orbs */}
@@ -146,52 +94,16 @@ export default function LoginPage() {
           {/* Compact trust highlights */}
           <div className="mt-5 flex flex-wrap gap-3 text-xs font-medium text-slate-600">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/80 px-3 py-1 ring-1 ring-[#E5E7EB]">
-              <CheckCircle2 className="h-3.5 w-3.5 text-[#059669]" />
-              Atomic Double-Booking Lock
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/80 px-3 py-1 ring-1 ring-[#E5E7EB]">
-              <Lock className="h-3.5 w-3.5 text-[#4F46E5]" />
-              15-Min Idle Auto-Logout
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/80 px-3 py-1 ring-1 ring-[#E5E7EB]">
               <Users className="h-3.5 w-3.5 text-sky-600" />
               Conference Panel Rooms
             </span>
           </div>
 
-          <div className="mt-8 space-y-2.5">
-            <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Quick Demo Credentials (Local Testing)
-            </p>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {DEMO_ACCOUNTS.map((demo, idx) => {
-                const Icon = demo.icon;
-                return (
-                  <button
-                    key={demo.email}
-                    type="button"
-                    onClick={() => applyDemoAccount(demo)}
-                    style={{ animationDelay: `${idx * 65}ms` }}
-                    className={`animate-card-in card-interactive group rounded-2xl border border-[#E5E7EB] bg-white/85 p-3.5 text-left shadow-sm backdrop-blur ${demo.ring}`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
-                        <div
-                          className={`flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br ${demo.accent} text-white shadow-sm transition group-hover:scale-105`}
-                        >
-                          <Icon className="h-4 w-4" />
-                        </div>
-                        <p className="text-sm font-bold text-slate-900">{demo.label}</p>
-                      </div>
-                      <ArrowRight className="h-3.5 w-3.5 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-[#4F46E5]" />
-                    </div>
-                    <p className="mt-2 text-[11px] leading-snug text-slate-500">{demo.desc}</p>
-                    <p className="mt-1 font-mono text-[10px] text-slate-400">{demo.email}</p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <p className="mt-6 max-w-md text-xs leading-relaxed text-slate-500">
+            Staff accounts (Admin, HR, Interviewer) are provisioned by an administrator and routed
+            automatically based on role after sign-in. Candidates can self-register using the{' '}
+            <strong className="text-slate-700">Candidate Sign Up</strong> tab.
+          </p>
         </div>
 
         {/* Right glass-white auth card */}
@@ -301,6 +213,8 @@ export default function LoginPage() {
                 <label className="mb-1 block text-xs font-semibold text-slate-700">Email</label>
                 <input
                   type="email"
+                  name="email"
+                  autoComplete="email"
                   className="input-field"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -312,6 +226,8 @@ export default function LoginPage() {
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">Password</label>
                 <PasswordInput
+                  name="password"
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"

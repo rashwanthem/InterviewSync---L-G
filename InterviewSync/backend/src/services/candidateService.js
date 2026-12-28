@@ -4,6 +4,7 @@ const Interview = require('../models/Interview');
 const { CANDIDATE_STATUS, RESULT_VISIBILITY, ASSIGNMENT_STATUS } = require('../constants/domain');
 const { NotFoundError } = require('../utils/errors');
 const { normalizeSkillList } = require('../utils/skills');
+const { getActiveStructure } = require('./structureService');
 
 function normalizeEmailForDuplicateCheck(email) {
   const [local = '', domain = ''] = String(email || '').trim().toLowerCase().split('@');
@@ -203,9 +204,17 @@ async function getCandidateRoutingByUserId(userId) {
     assignedInterviewId: awaitingConfirmation ? null : assignedInterview,
   };
 
+  const activeStructure = await getActiveStructure();
+
   return {
     candidate: sanitizedCandidate,
     completedRounds,
+    activeStructure: activeStructure
+      ? {
+          name: activeStructure.name,
+          rounds: [...(activeStructure.rounds || [])].sort((a, b) => a.order - b.order),
+        }
+      : null,
   };
 }
 

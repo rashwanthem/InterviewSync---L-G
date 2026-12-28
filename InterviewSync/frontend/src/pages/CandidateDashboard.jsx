@@ -16,6 +16,7 @@ import { apiRequest } from '../api/client';
 export default function CandidateDashboard() {
   const [candidate, setCandidate] = useState(null);
   const [completedRounds, setCompletedRounds] = useState([]);
+  const [activeStructure, setActiveStructure] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState('');
@@ -40,6 +41,7 @@ export default function CandidateDashboard() {
       const cand = data.candidate;
       setCandidate(cand);
       setCompletedRounds(data.completedRounds || []);
+      setActiveStructure(data.activeStructure || null);
       setForm({
         fullName: cand.fullName || '',
         phone: cand.phone || '',
@@ -228,7 +230,13 @@ export default function CandidateDashboard() {
           <div className="mt-2.5">
             <StatusBadge value={candidate?.currentRound} />
           </div>
-          <p className="mt-2 text-xs text-slate-500">Flow: TECH 1 → TECH 2 → GENERAL HR</p>
+          <p className="mt-2 text-xs text-slate-500">
+            {activeStructure?.rounds?.length
+              ? `Flow: ${activeStructure.rounds
+                  .map((r) => r.name || String(r.code || '').replace(/_/g, ' '))
+                  .join(' → ')}`
+              : 'No active interview structure set yet.'}
+          </p>
         </div>
 
         <div className="card p-5">
